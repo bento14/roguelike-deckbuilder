@@ -1,45 +1,50 @@
 # Ashen Reliquary — a roguelike deckbuilder
 
-[![Make.fun competition](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/competitions/best-roguelike-deckbuilder-game-20261212-1600)
-[![Rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/bento14/roguelike-deckbuilder/rank.svg)](https://make.fun/competitions/best-roguelike-deckbuilder-game-20261212-1600)
-[![Reward](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/bento14/roguelike-deckbuilder/reward.svg)](https://make.fun/competitions/best-roguelike-deckbuilder-game-20261212-1600)
+[![make.fun · best-roguelike-deckbuilder-game-20261212-1600](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600?utm_source=github&utm_medium=readme&utm_campaign=best-roguelike-deckbuilder-game-20261212-1600)
+[![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/bento14/roguelike-deckbuilder/rank.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-roguelike-deckbuilder-game-20261212-1600)
+[![reward](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/bento14/roguelike-deckbuilder/reward.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600?utm_source=github&utm_medium=readme&utm_campaign=best-roguelike-deckbuilder-game-20261212-1600)
 
-Build the deck, read the intents, climb 9 floors, kill the Ashen Saint.
-A complete roguelike deckbuilder in plain HTML/CSS/ES modules — no build
-step, no network, no external assets; every sound is synthesized.
+Climb nine floors of a burning reliquary. Draft cards after every fight,
+stack 🔥 Ember on armored knights, crack them open with 💔 Vulnerable, and
+read every enemy intent before it lands — the map of the road up never
+leaves the screen, even mid-combat. Elites guard relics; the Ashen Saint
+waits on floor 9 and enrages at half health.
 
 ## Play
 
-```sh
-node serve.ts        # then open http://localhost:8080
-```
+Static files, no build, no network: open `game/index.html` in a browser,
+or `bun serve.ts` and visit http://localhost:8077/.
 
-## How it plays
+- **Mouse:** click a glowing room, click cards, click a target enemy.
+- **Keys:** 1–9 play cards, E ends the turn, D shows your deck, Esc closes.
+- `?seed=<word>` replays the same run; `?shot=cover|map|reward|boss`
+  deals a mid-run position for screenshots.
 
-- **The road:** a branching map of 9 floors — fights ⚔️, elites 💀 (relic
-  rewards), rests 🔥 (heal or upgrade a card), shops 🛒, treasure 🎁 and
-  strange events ❓ — always visible in the left rail, even mid-combat,
-  and every route ends at the Ashen Saint 👼. Death ends the run.
-- **Combat:** 3 ⚡ energy a turn, a hand of 5, draw/discard/exhaust piles.
-  Enemies show their **intent** a turn ahead (exact attack numbers,
-  guard, buff, debuff, summon), so Block, burst and stall are real plans.
-- **The deck:** 27 cards across starter/common/uncommon/rare — attacks,
-  skills and powers that combo through **Ember** (burns every turn),
-  **Vulnerable** (+50% taken), **Weak**, Strength/Dexterity, retained
-  Block, thorns, draw and energy engines. Win fights to draft 1 of 3;
-  skip to stay lean. Upgrade cards at shrines.
-- **Relics & potions:** 8 relics bend the rules (extra energy, starting
-  Block/Ember/Strength, gold, draw), 4 potions bail you out mid-fight.
-- **Controls:** mouse, or keys 1–9 to play cards, E to end turn, D for
-  the deck view, Esc to cancel targeting. Seeded runs (`?seed=...`).
+## What's inside
 
-## Layout
+- 25+ cards (attacks, skills, powers; common/uncommon/rare) that combine:
+  Ember burn, Vulnerable/Weak, Strength/Dexterity, retain-Block, thorns,
+  lifesteal, exhaust energy tricks, execute-vs-Vulnerable finishers.
+- 9 enemies, 2 elites and a boss, each with readable intent patterns
+  (exact attack numbers, guard, buff, debuff, summon).
+- Branching 9-floor map: fights, elites, rests (heal or upgrade), shops,
+  treasure, events — then the boss.
+- 8 relics, 4 potions, seeded RNG, WebAudio synth sound effects,
+  floating damage numbers, combat log, incoming-attack banner.
 
-- `game/index.html` + `game/src/` — the game, one job per file:
-  `cards-data.js`, `enemies-data.js`, `run-map.js`, `combat-engine.js`,
-  `render-ui.js`, `audio-synth.js`, `seeded-rng.js`, `main.js`, `style.css`.
-- `main.ts` — hand-in program: copies `game/` + `screenshots/` to the
-  output and writes `dossier.json` via `vendor/makefun-game.ts`.
-- `screenshots/` — real renders of the game (cover combat, road, reward, boss).
+## Source layout
 
-MIT licensed. Built for the Make.fun best roguelike deckbuilder game bounty.
+| File | Job |
+| --- | --- |
+| `game/index.html` | stage skeleton |
+| `game/src/style.css` | candlelit theme, DOM cards |
+| `game/src/seeded-rng.js` | deterministic RNG |
+| `game/src/cards-data.js` | cards, relics, potions |
+| `game/src/enemies-data.js` | enemies, encounters, intents |
+| `game/src/run-map.js` | branching 9-floor road |
+| `game/src/combat-engine.js` | run state machine + combat rules |
+| `game/src/render-ui.js` | top bar, map rail, board, hand, overlays |
+| `game/src/audio-synth.js` | WebAudio sound effects |
+| `game/src/main.js` | boot, keyboard, screenshot staging |
+| `main.ts` | copies game/ + screenshots/ out, writes dossier.json |
+| `serve.ts` | local static server |
