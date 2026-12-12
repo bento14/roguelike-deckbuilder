@@ -1,209 +1,354 @@
-// Combat engine: turns, energy, hand/draw/discard/exhaust piles,
-// statuses (Ember burns at enemy turn start, Vulnerable +50% taken,
-// Weak -25% dealt), powers, potions, intents executing. Pure state
-// transitions — the renderer only reads `state` and plays animations
-// from the event list each action returns, so logic is testable alone.
+/* combat-engine.js — run state machine + combat rules.
+   Screens: title → map → combat → reward/rest/shop/treasure/event → … → over.
+   Statuses: Ember burns at enemy-turn start then decays by 1; Vulnerable
+   takes +50% damage; Weak deals -25% damage. */
+'use strict';
 
-import { cardDef } from './cards-data.js';
-import { ENEMIES } from './enemies-data.js';
+AR.G = null;
 
-export function makeEnemy(rng, id) {
-  const def = ENEMIES[id];
-  const hp = rng.int(def.hp[0], def.hp[1]);
-  return { id, name: def.name, art: def.art, hp, maxHp: hp, block: 0,
-           strength: 0, vulnerable: 0, weak: 0, ember: 0,
-           pattern: def.pattern, step: rng.int(0, def.pattern.length - 1),
-           elite: !!def.elite, boss: !!def.boss, dead: false, enraged: false };
-}
-
-export function startCombat(run, rng, enemyIds) {
-  const c = {
-    turn: 0, energy: 0, maxEnergy: 3,
-    drawPile: rng.shuffle(run.deck.map((d) => ({ ...d }))),
-    hand: [], discard: [], exhaust: [],
-    enemies: enemyIds.map((id) => makeEnemy(rng, id)),
-    playerBlock: 0, strength: 0, dexterity: 0, weak: 0, vulnerable: 0,
-    powers: { emberBonus: 0, retainBlock: false, thorns: 0, extraDraw: 0, blockPerTurn: 0 },
-    log: [], over: false, won: false,
+AR.newRun = function newRun(seed) {
+  const rng = AR.makeRng(seed);
+  AR.G = {
+    rng, seed, screen: 'title',
+    hp: 72, maxHp: 72, gold: 60,
+    deck: AR.STARTER_DECK.map((id) => ({ id, up: false })),
+    relics: [], potions: ['fire', null, null],
+    map: AR.buildMap(rng), posId: null, floor: 0,
+    visited: [], combat: null, reward: null, shop: null, event: null, over: null,
+    stats: { fights: 0, elites: 0, cardsPlayed: 0, damageDealt: 0, goldEarned: 0 },
+    deckView: false, busy: false,
   };
-  // Relic openers.
-  const has = (id) => run.relics.some((r) => r.id === id);
-  if (has('anvil')) c.playerBlock += 8;
-  if (has('blade')) c.strength += 1;
-  if (has('vial')) c.enemies.forEach((e) => { e.ember += 3; });
-  c.firstTurnBonus = { energy: has('lantern') ? 1 : 0, draw: has('feather') ? 1 : 0 };
-  log(c, `⚔️ <b>${c.enemies.map((e) => e.name).join(' + ')}</b> block${c.enemies.length > 1 ? '' : 's'} the road.`);
-  return c;
-}
+  return AR.G;
+};
 
-export const log = (c, html) => { c.log.unshift(html); c.log = c.log.slice(0, 6); };
-export const aliveEnemies = (c) => c.enemies.filter((e) => !e.dead);
+AR.availableNodes = function availableNodes() {
+  const G = AR.G;
+  if (!G.posId) return G.map.floors[0];
+  return G.map.byId[G.posId].next.map((id) => G.map.byId[id]);
+};
 
-export function drawCards(c, rng, n, events) {
+AR.enterNode = function enterNode(node) {
+  const G = AR.G;
+  G.posId = node.id; G.floor = node.floor; G.visited.push(node.id);
+  if (node.type === 'fight' || node.type === 'elite' || node.type === 'boss') AR.startCombat(node.type);
+  else if (node.type === 'rest') G.screen = 'rest';
+  else if (node.type === 'shop') { AR.stockShop(); G.screen = 'shop'; }
+  else if (node.type === 'treasure') { AR.openTreasure(); G.screen = 'treasure'; }
+  else { AR.rollEvent(); G.screen = 'event'; }
+  AR.render();
+};
+
+AR.encounterFor = function encounterFor(kind) {
+  const G = AR.G;
+  if (kind === 'boss') return AR.ENCOUNTERS.boss[0];
+  if (kind === 'elite') return G.rng.pick(AR.ENCOUNTERS.elite);
+  const pool = G.floor <= 2 ? AR.ENCOUNTERS.early : G.floor <= 5 ? AR.ENCOUNTERS.mid : AR.ENCOUNTERS.late;
+  return G.rng.pick(pool);
+};
+
+AR.makeEnemy = function makeEnemy(id) {
+  const def = AR.ENEMIES[id], G = AR.G;
+  const hp = G.rng.int(def.hp[0], def.hp[1]);
+  return { id, name: def.name, art: def.art, hp, maxHp: hp, block: 0, str: 0,
+    ember: 0, weak: 0, vuln: 0, elite: !!def.elite, boss: !!def.boss, enraged: false,
+    moveIdx: G.rng.int(0, def.moves.length - 1), def };
+};
+AR.enemyMove = (e) => e.def.moves[e.moveIdx % e.def.moves.length];
+
+AR.startCombat = function startCombat(kind) {
+  const G = AR.G;
+  const draw = G.rng.shuffle(G.deck.map((c) => ({ ...c })));
+  G.combat = {
+    kind, enemies: AR.encounterFor(kind).map(AR.makeEnemy),
+    hand: [], draw, discard: [], exhausted: [],
+    energy: 3, maxEnergy: 3, block: G.relics.includes('iron_rosary') ? 8 : 0,
+    str: G.relics.includes('war_banner') ? 1 : 0, dex: 0, weak: 0, vuln: 0,
+    powers: { emberBonus: G.relics.includes('ember_charm') ? 1 : 0, retain: 0, thorns: 0, perTurnEnergy: 0, perTurnDraw: 0 },
+    turn: 1, selected: -1, firstFree: G.relics.includes('candle_stub'),
+    log: [`${kind === 'boss' ? 'The Ashen Saint rises!' : kind === 'elite' ? 'An elite guardian bars the way!' : 'The reliquary stirs…'}`],
+  };
+  G.stats.fights++; if (kind === 'elite') G.stats.elites++;
+  G.screen = 'combat';
+  AR.drawCards(5 + (G.relics.includes('pilgrim_boots') ? 1 : 0));
+};
+
+AR.log = function log(msg) {
+  const c = AR.G.combat; if (!c) return;
+  c.log.push(msg); if (c.log.length > 6) c.log.shift();
+};
+
+AR.drawCards = function drawCards(n) {
+  const G = AR.G, c = G.combat;
   for (let i = 0; i < n; i++) {
-    if (c.hand.length >= 10) break;
-    if (!c.drawPile.length) {
-      if (!c.discard.length) break;
-      c.drawPile = rng.shuffle(c.discard); c.discard = [];
-      log(c, '♻️ Discard shuffled into the draw pile.');
-    }
-    c.hand.push(c.drawPile.pop());
+    if (c.hand.length >= 10) return;
+    if (!c.draw.length) { c.draw = G.rng.shuffle(c.discard); c.discard = []; }
+    if (!c.draw.length) return;
+    c.hand.push(c.draw.pop());
   }
-  if (events) events.push({ k: 'draw' });
-}
+};
 
-export function startPlayerTurn(run, c, rng) {
-  c.turn += 1;
-  if (!c.powers.retainBlock) c.playerBlock = 0;
-  c.energy = c.maxEnergy + (c.turn === 1 ? c.firstTurnBonus.energy : 0);
-  if (c.powers.blockPerTurn) c.playerBlock += c.powers.blockPerTurn;
-  const drawN = 5 + c.powers.extraDraw + (c.turn === 1 ? c.firstTurnBonus.draw : 0);
-  drawCards(c, rng, drawN);
-  log(c, `— Turn <b>${c.turn}</b>: ${c.energy} energy, hand of ${c.hand.length}.`);
-}
+AR.cardCost = function cardCost(inst) {
+  const c = AR.G.combat;
+  if (c && c.firstFree) return 0;
+  return AR.cardDef(inst).cost;
+};
 
-function damageEnemy(run, c, e, raw, events, source) {
+AR.damageEnemy = function damageEnemy(e, raw, opts = {}) {
+  const G = AR.G;
   let dmg = raw;
-  if (source === 'card') dmg += c.strength;
-  if (e.vulnerable > 0) dmg = Math.floor(dmg * 1.5);
+  if (!opts.pure) {
+    dmg += G.combat.str;
+    if (G.combat.weak > 0) dmg = Math.floor(dmg * 0.75);
+    if (e.vuln > 0) dmg = Math.floor(dmg * 1.5);
+  }
   dmg = Math.max(0, dmg);
   const blocked = Math.min(e.block, dmg);
-  e.block -= blocked; dmg -= blocked;
-  e.hp -= dmg;
-  events.push({ k: 'hit', enemy: e, dmg, blocked });
-  if (e.hp <= 0 && !e.dead) { e.dead = true; e.hp = 0; log(c, `💀 <b>${e.name}</b> crumbles to ash!`); events.push({ k: 'kill', enemy: e }); }
+  e.block -= blocked; e.hp -= (dmg - blocked);
+  G.stats.damageDealt += dmg - blocked;
+  AR.fxFloatEnemy(e, blocked && dmg - blocked === 0 ? `🛡️${blocked}` : `-${dmg - blocked}`, '#ffb84d');
   if (e.boss && !e.enraged && e.hp > 0 && e.hp <= e.maxHp / 2) {
-    e.enraged = true; e.strength += 3;
-    log(c, '👼 <b>The Ashen Saint ascends!</b> +3 Strength.');
-    events.push({ k: 'enrage', enemy: e });
+    e.enraged = true; e.str += 3;
+    AR.log('😇 The Saint ENRAGES: +3 Strength!');
+    AR.fxFloatEnemy(e, 'ENRAGED!', '#ff5252');
   }
-  checkEnd(c);
-  return dmg;
-}
+  return dmg - blocked;
+};
 
-function damagePlayer(run, c, raw, events, attacker) {
+AR.damageHero = function damageHero(raw, attacker) {
+  const G = AR.G, c = G.combat;
   let dmg = raw;
-  if (attacker) {
-    dmg += attacker.strength;
-    if (attacker.weak > 0) dmg = Math.floor(dmg * 0.75);
+  if (attacker && attacker.weak > 0) dmg = Math.floor(dmg * 0.75);
+  if (c.vuln > 0) dmg = Math.floor(dmg * 1.5);
+  const blocked = Math.min(c.block, dmg);
+  c.block -= blocked; G.hp -= (dmg - blocked);
+  AR.fxFloatHero(blocked && dmg - blocked === 0 ? `🛡️${blocked}` : `-${dmg - blocked}`, '#ff7a7a');
+  if (dmg - blocked > 0) AR.sfx.hurt(); else AR.sfx.block();
+  if (attacker && c.powers.thorns > 0 && attacker.hp > 0) {
+    attacker.hp -= c.powers.thorns;
+    AR.fxFloatEnemy(attacker, `🌵-${c.powers.thorns}`, '#a8e063');
+    AR.log(`Thorns bite ${attacker.name} for ${c.powers.thorns}.`);
   }
-  if (c.vulnerable > 0) dmg = Math.floor(dmg * 1.5);
-  dmg = Math.max(0, dmg);
-  const blocked = Math.min(c.playerBlock, dmg);
-  c.playerBlock -= blocked; dmg -= blocked;
-  run.hp -= dmg;
-  events.push({ k: 'phit', dmg, blocked });
-  if (attacker && c.powers.thorns > 0 && dmg + blocked > 0) {
-    damageEnemy(run, c, attacker, c.powers.thorns, events, 'thorns');
+  if (G.hp <= 0) { G.hp = 0; AR.endRun(false); }
+};
+
+AR.playCard = function playCard(handIdx, targetIdx) {
+  const G = AR.G, c = G.combat;
+  if (!c || G.busy || G.screen !== 'combat') return;
+  const inst = c.hand[handIdx]; if (!inst) return;
+  const def = AR.cardDef(inst), fx = def.fx, cost = AR.cardCost(inst);
+  if (cost > c.energy) return;
+  const alive = c.enemies.filter((e) => e.hp > 0);
+  if (AR.needsTarget(inst) && (targetIdx == null || !c.enemies[targetIdx] || c.enemies[targetIdx].hp <= 0)) {
+    c.selected = handIdx; AR.render(); return; // wait for a target click
   }
-  if (run.hp <= 0) { run.hp = 0; c.over = true; c.won = false; }
-  return dmg;
-}
-
-function checkEnd(c) {
-  if (aliveEnemies(c).length === 0) { c.over = true; c.won = true; }
-}
-
-// Play hand[index] at target enemy (or null). Returns animation events.
-export function playCard(run, c, rng, index, target) {
-  const events = [];
-  const inst = c.hand[index];
-  if (!inst) return events;
-  const def = cardDef(inst);
-  if (def.cost > c.energy || c.over) return events;
-  c.energy -= def.cost;
-  c.hand.splice(index, 1);
-  log(c, `🃏 Played <b>${def.name}</b>${target ? ` on ${target.name}` : ''}.`);
-  for (const fx of def.fx) {
-    const foes = aliveEnemies(c);
-    switch (fx.k) {
-      case 'dmg': if (target) damageEnemy(run, c, target, fx.n, events, 'card'); break;
-      case 'dmgIfVuln': if (target && target.vulnerable > 0) damageEnemy(run, c, target, fx.n, events, 'card'); break;
-      case 'dmgAll': foes.forEach((e) => damageEnemy(run, c, e, fx.n, events, 'card')); break;
-      case 'block': { const b = fx.n + c.dexterity; c.playerBlock += b; events.push({ k: 'pblock', n: b }); break; }
-      case 'draw': drawCards(c, rng, fx.n, events); break;
-      case 'energy': c.energy += fx.n; events.push({ k: 'energy', n: fx.n }); break;
-      case 'strength': c.strength += fx.n; break;
-      case 'dexterity': c.dexterity += fx.n; break;
-      case 'vulnerable': if (target) target.vulnerable += fx.n; break;
-      case 'vulnerableAll': foes.forEach((e) => { e.vulnerable += fx.n; }); break;
-      case 'weak': if (target) target.weak += fx.n; break;
-      case 'ember': if (target) target.ember += fx.n; break;
-      case 'emberAll': foes.forEach((e) => { e.ember += fx.n; }); break;
-      case 'heal': run.hp = Math.min(run.maxHp, run.hp + fx.n); events.push({ k: 'heal', n: fx.n }); break;
-      case 'emberBonus': c.powers.emberBonus += fx.n; break;
-      case 'retainBlock': c.powers.retainBlock = true; break;
-      case 'thorns': c.powers.thorns += fx.n; break;
-      case 'cardsNextTurn': c.powers.extraDraw += fx.n; break;
-      case 'blockPerTurn': c.powers.blockPerTurn += fx.n; break;
-      case 'exhaustHand': if (c.hand.length) { const [gone] = c.hand.splice(rng.int(0, c.hand.length - 1), 1); c.exhaust.push(gone); } break;
+  c.energy -= cost; c.firstFree = false; c.selected = -1;
+  c.hand.splice(handIdx, 1);
+  G.stats.cardsPlayed++;
+  AR.sfx.card();
+  const targets = fx.aoe ? alive : (targetIdx != null && c.enemies[targetIdx] ? [c.enemies[targetIdx]] : []);
+  let dealt = 0;
+  for (const e of targets) {
+    const hits = fx.hits || 1;
+    for (let h = 0; h < hits && e.hp > 0; h++) {
+      if (fx.dmg) dealt += AR.damageEnemy(e, fx.dmg + (fx.execute && e.vuln > 0 ? fx.execute : 0));
     }
-    if (c.over) break;
+    if (e.hp > 0) {
+      if (fx.ember) { e.ember += fx.ember; AR.fxFloatEnemy(e, `🔥${fx.ember}`, '#ff8c3a'); }
+      if (fx.weak) e.weak += fx.weak;
+      if (fx.vuln) e.vuln += fx.vuln;
+    }
   }
-  if (def.type === 'power' || def.exhaust) c.exhaust.push(inst); else c.discard.push(inst);
-  events.push({ k: 'played', def });
-  return events;
-}
+  if (fx.dmg) AR.sfx.hit();
+  if (fx.block) { c.block += fx.block + c.dex; AR.sfx.block(); AR.fxFloatHero(`🛡️+${fx.block + c.dex}`, '#5eb8d9'); }
+  if (fx.str) c.str += fx.str;
+  if (fx.dex) c.dex += fx.dex;
+  if (fx.energy) c.energy += fx.energy;
+  if (fx.heal) { G.hp = Math.min(G.maxHp, G.hp + fx.heal); AR.sfx.heal(); AR.fxFloatHero(`+${fx.heal}❤️`, '#a8e063'); }
+  if (fx.lifesteal && dealt > 0) { G.hp = Math.min(G.maxHp, G.hp + dealt); AR.fxFloatHero(`+${dealt}❤️`, '#a8e063'); }
+  if (fx.selfDmg) G.hp = Math.max(1, G.hp - fx.selfDmg);
+  if (fx.power) for (const k in fx.power) c.powers[k] = (c.powers[k] || 0) + fx.power[k];
+  if (fx.draw) AR.drawCards(fx.draw);
+  AR.log(`Played <b>${def.name}</b>${targets.length && !fx.aoe ? ' on ' + targets[0].name : fx.aoe ? ' on all enemies' : ''}.`);
+  (fx.exhaust || def.type === 'power' ? c.exhausted : c.discard).push(inst);
+  AR.afterAction();
+};
 
-export function usePotion(run, c, rng, potion, target) {
-  const events = [];
-  if (potion.id === 'fire' && target) damageEnemy(run, c, target, 20, events, 'potion');
-  if (potion.id === 'block') { c.playerBlock += 14; events.push({ k: 'pblock', n: 14 }); }
-  if (potion.id === 'energy') { c.energy += 2; events.push({ k: 'energy', n: 2 }); }
-  if (potion.id === 'heal') { run.hp = Math.min(run.maxHp, run.hp + 14); events.push({ k: 'heal', n: 14 }); }
-  log(c, `🧪 Used <b>${potion.name}</b>.`);
-  return events;
-}
+AR.afterAction = function afterAction() {
+  const G = AR.G, c = G.combat;
+  if (c && c.enemies.every((e) => e.hp <= 0)) { AR.winCombat(); return; }
+  AR.render();
+};
 
-// End turn: discard hand, enemies burn then act on their shown intent,
-// statuses tick down, next player turn begins. Returns events.
-export function endTurn(run, c, rng) {
-  const events = [];
+AR.endTurn = function endTurn() {
+  const G = AR.G, c = G.combat;
+  if (!c || G.busy || G.screen !== 'combat') return;
+  G.busy = true; c.selected = -1;
   c.discard.push(...c.hand); c.hand = [];
-  for (const e of aliveEnemies(c)) {
-    if (c.over) break;
-    e.block = 0;
-    if (e.ember > 0) {
-      const burn = e.ember + c.powers.emberBonus;
-      log(c, `🔥 <b>${e.name}</b> burns for ${burn}.`);
-      damageEnemy(run, c, e, burn, events, 'ember');
-      e.ember = Math.max(0, e.ember - 1);
-      if (e.dead || c.over) continue;
-    }
-    const intent = e.pattern[e.step % e.pattern.length];
-    e.step += 1;
-    if (intent.k === 'atk') {
-      const d = damagePlayer(run, c, intent.n, events, e);
-      log(c, `⚔️ <b>${e.name}</b> hits for ${d}.`);
-    } else if (intent.k === 'atkMulti') {
-      let total = 0;
-      for (let i = 0; i < intent.hits && !c.over; i++) total += damagePlayer(run, c, intent.n, events, e);
-      log(c, `⚔️ <b>${e.name}</b> strikes ${intent.hits}× for ${total}.`);
-    } else if (intent.k === 'guard') {
-      e.block += intent.n; log(c, `🛡️ <b>${e.name}</b>: ${intent.label || 'guard'} (+${intent.n} Block).`);
-    } else if (intent.k === 'buff') {
-      e.strength += intent.n; log(c, `⬆️ <b>${e.name}</b>: ${intent.label || 'buff'} (+${intent.n} Strength).`);
-    } else if (intent.k === 'debuff') {
-      c.weak += intent.n; c.vulnerable += intent.n;
-      log(c, `🌫️ <b>${e.name}</b>: ${intent.label || 'debuff'} — you are Weak + Vulnerable.`);
-    } else if (intent.k === 'summon') {
-      if (aliveEnemies(c).length < 3) {
-        const ally = makeEnemy(rng, intent.id);
-        c.enemies.push(ally);
-        log(c, `🔔 <b>${e.name}</b> summons a ${ally.name}!`);
-        events.push({ k: 'summon', enemy: ally });
-      } else {
-        const d = damagePlayer(run, c, 8, events, e);
-        log(c, `⚔️ <b>${e.name}</b> hits for ${d}.`);
+  AR.render();
+  const steps = [];
+  for (const e of c.enemies) {
+    if (e.hp <= 0) continue;
+    steps.push(() => { // Ember burns first
+      if (e.hp > 0 && e.ember > 0) {
+        const burn = e.ember + c.powers.emberBonus;
+        e.hp -= burn; e.ember = Math.max(0, e.ember - 1);
+        AR.fxFloatEnemy(e, `🔥-${burn}`, '#ff8c3a'); AR.sfx.burn();
+        AR.log(`${e.name} burns for ${burn} Ember.`);
       }
-    }
-    if (e.vulnerable > 0) e.vulnerable -= 1;
-    if (e.weak > 0) e.weak -= 1;
+      AR.render();
+    });
+    steps.push(() => { if (e.hp > 0 && G.hp > 0) AR.enemyAct(e); AR.render(); });
   }
-  if (c.weak > 0) c.weak -= 1;
-  if (c.vulnerable > 0) c.vulnerable -= 1;
-  if (!c.over) startPlayerTurn(run, c, rng);
-  return events;
-}
+  steps.push(() => { // new player turn
+    if (G.hp <= 0) return;
+    if (c.enemies.every((e) => e.hp <= 0)) { G.busy = false; AR.winCombat(); return; }
+    c.turn++;
+    c.block = c.powers.retain ? Math.floor(c.block / 2) : 0;
+    c.energy = c.maxEnergy + c.powers.perTurnEnergy;
+    if (c.weak > 0) c.weak--;
+    if (c.vuln > 0) c.vuln--;
+    for (const e of c.enemies) { if (e.weak > 0) e.weak--; if (e.vuln > 0) e.vuln--; e.block = 0; }
+    AR.drawCards(5 + c.powers.perTurnDraw);
+    AR.sfx.turn();
+    AR.log(`— Turn ${c.turn} —`);
+    G.busy = false;
+    AR.render();
+  });
+  steps.forEach((fn, i) => setTimeout(fn, 420 * (i + 1)));
+};
 
-export const currentIntent = (e) => e.pattern[e.step % e.pattern.length];
+AR.enemyAct = function enemyAct(e) {
+  const G = AR.G, c = G.combat, move = AR.enemyMove(e);
+  e.moveIdx++;
+  if (move.kind === 'attack') { AR.log(`${e.name} attacks for ${move.dmg + e.str}.`); AR.damageHero(move.dmg + e.str, e); }
+  else if (move.kind === 'multi') {
+    AR.log(`${e.name} strikes ${move.hits}×${move.dmg + e.str}.`);
+    for (let i = 0; i < move.hits && G.hp > 0; i++) AR.damageHero(move.dmg + e.str, e);
+  } else if (move.kind === 'guard') { e.block += move.block; AR.log(`${e.name} guards (+${move.block} Block).`); }
+  else if (move.kind === 'buff') { e.str += move.str; AR.log(`${e.name} gains ${move.str} Strength.`); }
+  else if (move.kind === 'debuff') {
+    if (move.weak) c.weak += move.weak;
+    if (move.vuln) c.vuln += move.vuln;
+    AR.log(`${e.name} curses you (${move.weak ? move.weak + ' Weak' : move.vuln + ' Vulnerable'}).`);
+  } else if (move.kind === 'summon') {
+    if (c.enemies.filter((x) => x.hp > 0).length < 3) {
+      c.enemies.push(AR.makeEnemy(move.minion));
+      AR.log(`${e.name} summons a minion!`);
+    } else AR.log(`${e.name} shrieks, but the room is full.`);
+  }
+};
+
+AR.usePotion = function usePotion(slot) {
+  const G = AR.G, c = G.combat, id = G.potions[slot];
+  if (!id || !c || G.screen !== 'combat' || G.busy) return;
+  G.potions[slot] = null;
+  if (id === 'fire') {
+    const alive = c.enemies.filter((e) => e.hp > 0);
+    const e = G.rng.pick(alive); e.hp -= 14;
+    AR.fxFloatEnemy(e, '🍾-14', '#ffb84d'); AR.sfx.hit();
+    AR.log(`Fire Flask scorches ${e.name} for 14.`);
+  } else if (id === 'block') { c.block += 14; AR.sfx.block(); }
+  else if (id === 'energy') { c.energy += 2; AR.sfx.card(); }
+  else if (id === 'heal') { G.hp = Math.min(G.maxHp, G.hp + 14); AR.sfx.heal(); }
+  AR.afterAction();
+};
+
+AR.draftPool = function draftPool() {
+  const G = AR.G;
+  const ids = Object.keys(AR.CARDS).filter((id) => AR.CARDS[id].rarity !== 'starter');
+  const picks = [];
+  while (picks.length < 3) {
+    const roll = G.rng.next();
+    const rarity = roll < 0.55 ? 'common' : roll < 0.87 ? 'uncommon' : 'rare';
+    const id = G.rng.pick(ids.filter((i) => AR.CARDS[i].rarity === rarity));
+    if (!picks.includes(id)) picks.push(id);
+  }
+  return picks;
+};
+
+AR.gainGold = function gainGold(n) {
+  const G = AR.G;
+  const total = Math.round(n * (G.relics.includes('gilded_tooth') ? 1.25 : 1));
+  G.gold += total; G.stats.goldEarned += total;
+  return total;
+};
+
+AR.gainRelic = function gainRelic() {
+  const G = AR.G;
+  const left = Object.keys(AR.RELICS).filter((r) => !G.relics.includes(r));
+  if (!left.length) return null;
+  const id = G.rng.pick(left);
+  G.relics.push(id);
+  if (id === 'saint_finger') { G.maxHp += 10; G.hp = Math.min(G.maxHp, G.hp + 10); }
+  return id;
+};
+
+AR.winCombat = function winCombat() {
+  const G = AR.G, kind = G.combat.kind;
+  if (G.relics.includes('blood_vial')) G.hp = Math.min(G.maxHp, G.hp + 4);
+  if (G.rng.chance(0.35)) {
+    const slot = G.potions.indexOf(null);
+    if (slot >= 0) G.potions[slot] = G.rng.pick(Object.keys(AR.POTIONS));
+  }
+  if (kind === 'boss') { AR.endRun(true); return; }
+  const gold = AR.gainGold(kind === 'elite' ? G.rng.int(35, 55) : G.rng.int(14, 26));
+  G.reward = { cards: AR.draftPool(), gold, relic: kind === 'elite' ? AR.gainRelic() : null, kind };
+  G.combat = null; G.screen = 'reward';
+  AR.sfx.coin();
+  AR.render();
+};
+
+AR.endRun = function endRun(won) {
+  const G = AR.G;
+  G.over = { won };
+  G.screen = 'over'; G.combat = null; G.busy = false;
+  if (won) AR.sfx.win(); else AR.sfx.lose();
+  AR.render();
+};
+
+AR.stockShop = function stockShop() {
+  const G = AR.G;
+  G.shop = {
+    cards: AR.draftPool().map((id) => ({ id, price: AR.CARDS[id].rarity === 'rare' ? 150 : AR.CARDS[id].rarity === 'uncommon' ? 95 : 55, sold: false })),
+    healPrice: 40, healed: false,
+  };
+};
+
+AR.openTreasure = function openTreasure() {
+  const G = AR.G;
+  G.reward = { relic: AR.gainRelic(), gold: AR.gainGold(G.rng.int(30, 60)) };
+  AR.sfx.coin();
+};
+
+AR.EVENTS = [
+  { title: '🕯️ The Weeping Candle', text: 'A candle weeps wax tears that harden into gold. Its flame begs for a memory.',
+    choices: [
+      { label: 'Offer a memory: lose 6 HP, gain 70 gold', run: (G) => { G.hp = Math.max(1, G.hp - 6); AR.gainGold(70); return 'The flame eats the memory. Gold clinks into your pouch.'; } },
+      { label: 'Warm your hands: heal 10 HP', run: (G) => { G.hp = Math.min(G.maxHp, G.hp + 10); return 'Warmth seeps into your bones.'; } },
+    ] },
+  { title: '📜 The Nameless Shrine', text: 'Names of dead pilgrims cover the shrine. One space is blank, waiting.',
+    choices: [
+      { label: 'Carve your name: gain a random relic, lose 8 HP', run: (G) => { G.hp = Math.max(1, G.hp - 8); const r = AR.gainRelic(); return r ? `The shrine gives up the ${AR.RELICS[r].name}.` : 'The shrine is empty.'; } },
+      { label: 'Leave an offering: pay 40 gold, upgrade a random card', run: (G) => {
+        if (G.gold < 40) return 'You cannot afford the offering.';
+        G.gold -= 40;
+        const up = G.deck.filter((c) => !c.up);
+        if (up.length) { const c = G.rng.pick(up); c.up = true; return `${AR.CARDS[c.id].name} is upgraded!`; }
+        return 'Every card already shines.';
+      } },
+      { label: 'Walk away', run: () => 'The blank space waits for someone else.' },
+    ] },
+  { title: '🎲 The Bone Gambler', text: 'A skeleton rattles dice in a cup. "Double or nothing, pilgrim?"',
+    choices: [
+      { label: 'Bet 50 gold on the bones', run: (G) => {
+        if (G.gold < 50) return 'The skeleton laughs at your empty purse.';
+        if (G.rng.chance(0.5)) { AR.gainGold(50); return 'The bones favor you: +50 gold!'; }
+        G.gold -= 50; return 'Snake eyes. The skeleton keeps your 50 gold.';
+      } },
+      { label: 'Decline politely', run: () => 'The skeleton shrugs and rattles on.' },
+    ] },
+];
+
+AR.rollEvent = function rollEvent() {
+  AR.G.event = { def: AR.G.rng.pick(AR.EVENTS), result: null };
+};
