@@ -4,6 +4,12 @@
 
 AR.NODE_ART = { fight: '⚔️', elite: '💀', rest: '🔥', shop: '🛒', treasure: '🎁', event: '❓', boss: '😇', start: '🚪' };
 AR.NODE_NAME = { fight: 'Fight', elite: 'Elite', rest: 'Rest', shop: 'Shop', treasure: 'Treasure', event: 'Event', boss: 'The Ashen Saint' };
+AR.ROOM_HINT = {
+  fight: 'Win gold, draft 1 of 3 cards', elite: 'Hard fight — guards a relic',
+  rest: 'Heal 30% or forge an upgrade', shop: 'Spend gold on cards & wine',
+  treasure: 'Free gold, maybe a relic', event: 'A strange choice awaits',
+  boss: 'The run ends here — one way or another',
+};
 
 AR.buildMap = function buildMap(rng) {
   const floors = [];
