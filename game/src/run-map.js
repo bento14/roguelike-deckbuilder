@@ -1,61 +1,51 @@
-// The run map: a branching road of rooms that ends a run — 9 floors of
-// fights, elites, rests, shops, treasure and events, converging on the
-// Ashen Saint. Generated from the run seed; the player picks the route,
-// so a hurt deck detours to a rest and a strong deck hunts elites for
-// relics. The map rail is always on screen: the road ahead is readable
-// even mid-combat.
+/* run-map.js — the branching 9-floor road up the reliquary.
+   Floors 1..8 branch 2-3 wide; floor 9 is the Ashen Saint. */
+'use strict';
 
-export const NODE_ICON = { fight: '⚔️', elite: '💀', rest: '🔥', shop: '🛒', treasure: '🎁', event: '❓', boss: '👼', start: '🚩' };
-export const NODE_NAME = { fight: 'Fight', elite: 'Elite — relic!', rest: 'Rest / Upgrade', shop: 'Shop', treasure: 'Treasure', event: 'Strange Event', boss: 'THE ASHEN SAINT', start: 'You' };
-export const NODE_FILL = { fight: '#7a2a3a', elite: '#8c1d0d', rest: '#b85c14', shop: '#8a6d1e', treasure: '#1e6b5a', event: '#4a2a7a', boss: '#5c0f1e', start: '#2e5a8c' };
+AR.NODE_ART = { fight: '⚔️', elite: '💀', rest: '🔥', shop: '🛒', treasure: '🎁', event: '❓', boss: '😇', start: '🚪' };
+AR.NODE_NAME = { fight: 'Fight', elite: 'Elite', rest: 'Rest', shop: 'Shop', treasure: 'Treasure', event: 'Event', boss: 'The Ashen Saint' };
 
-export function generateMap(rng) {
-  const rows = 9;              // floors 0..8, boss on floor 8
-  const nodes = [];            // {id,row,col,x,y,kind,edges:[ids]}
-  let id = 0;
-  const byRow = [];
-  for (let row = 0; row < rows; row++) {
-    const cols = row === rows - 1 ? 1 : rng.int(2, 3);
-    const rowNodes = [];
-    for (let c = 0; c < cols; c++) {
-      let kind = 'fight';
-      if (row === rows - 1) kind = 'boss';
-      else if (row === rows - 2) kind = 'rest';            // breathe before the boss
-      else if (row === 0) kind = 'fight';
+AR.buildMap = function buildMap(rng) {
+  const floors = [];
+  const widthPlan = [2, 3, 2, 3, 2, 3, 2, 2, 1];
+  for (let f = 0; f < 9; f++) {
+    const floor = [];
+    for (let i = 0; i < widthPlan[f]; i++) {
+      let type;
+      if (f === 8) type = 'boss';
+      else if (f === 0) type = 'fight';
+      else if (f === 7) type = rng.pick(['rest', 'rest', 'shop']);
       else {
         const roll = rng.next();
-        kind = roll < 0.46 ? 'fight' : roll < 0.60 ? 'elite' : roll < 0.72 ? 'event'
-             : roll < 0.84 ? 'rest' : roll < 0.93 ? 'shop' : 'treasure';
-        if (row < 3 && kind === 'elite') kind = 'fight';   // no turn-one elites
+        type = roll < 0.42 ? 'fight' : roll < 0.56 ? 'elite' : roll < 0.68 ? 'event'
+          : roll < 0.80 ? 'rest' : roll < 0.90 ? 'shop' : 'treasure';
       }
-      const x = cols === 1 ? 106 : 36 + c * (140 / (cols - 1));
-      const y = 448 - row * 52;
-      const node = { id: id++, row, col: c, x: x + rng.int(-7, 7), y, kind, edges: [], done: false };
-      nodes.push(node); rowNodes.push(node);
+      floor.push({ floor: f + 1, col: i, type, id: `f${f + 1}c${i}`, next: [] });
     }
-    byRow.push(rowNodes);
+    floors.push(floor);
   }
-  // Wire each node to 1-2 nodes on the next floor, guaranteeing every
-  // node is reachable and every route can reach the boss.
-  for (let row = 0; row < rows - 1; row++) {
-    const cur = byRow[row], nxt = byRow[row + 1];
-    for (const n of cur) {
-      const sorted = nxt.slice().sort((a, b) => Math.abs(a.x - n.x) - Math.abs(b.x - n.x));
-      n.edges.push(sorted[0].id);
-      if (sorted[1] && rng.chance(0.55)) n.edges.push(sorted[1].id);
-    }
-    for (const m of nxt) {
-      if (!cur.some((n) => n.edges.includes(m.id))) {
-        const nearest = cur.slice().sort((a, b) => Math.abs(a.x - m.x) - Math.abs(b.x - m.x))[0];
-        nearest.edges.push(m.id);
+  // link each node to 1-2 nodes on the next floor, guaranteeing reachability
+  for (let f = 0; f < 8; f++) {
+    const cur = floors[f], nxt = floors[f + 1];
+    cur.forEach((node, i) => {
+      const near = nxt.filter((n, j) => Math.abs(j - i * (nxt.length - 1) / Math.max(1, cur.length - 1)) <= 1.01);
+      node.next = [rng.pick(near).id];
+      if (near.length > 1 && rng.chance(0.45)) {
+        const extra = rng.pick(near).id;
+        if (!node.next.includes(extra)) node.next.push(extra);
       }
-    }
+    });
+    nxt.forEach((n) => { // every next node reachable from somewhere
+      if (!cur.some((c) => c.next.includes(n.id))) rng.pick(cur).next.push(n.id);
+    });
   }
-  return { nodes, byRow, rows };
-}
+  const byId = {};
+  floors.flat().forEach((n) => { byId[n.id] = n; });
+  return { floors, byId };
+};
 
-export function availableNodes(map, currentId) {
-  if (currentId === null) return map.byRow[0];
-  const cur = map.nodes[currentId];
-  return cur.edges.map((id) => map.nodes[id]);
-}
+AR.nodeXY = function nodeXY(node, floorWidth) {
+  const x = floorWidth === 1 ? 106 : 36 + node.col * (140 / (floorWidth - 1));
+  const y = 492 - (node.floor - 1) * 57;
+  return { x, y };
+};
