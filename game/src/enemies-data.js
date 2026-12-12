@@ -1,59 +1,55 @@
-// Enemies of the Ashen Reliquary. Each has an intent pattern the player
-// can read a turn ahead — attack (with the exact number), guard, buff,
-// debuff or summon — so blocking, bursting or stalling is a real plan,
-// not a guess. Patterns cycle with a seeded offset; elites and the boss
-// hit harder and change phase at half health.
-//
-// Intent kinds: atk n | atkMulti n x hits | guard n | buff (strength)
-// | debuff (weak/vulnerable on player) | emberSelfCleanse | summon id
+/* enemies-data.js — the reliquary's guardians and their intent patterns.
+   Move kinds: attack, multi (hits), guard (block), buff (strength),
+   debuff (weak/vuln on you), summon (adds a minion). */
+'use strict';
 
-export const ENEMIES = {
-  cultist:  { name: 'Cinder Cultist', art: '🧙', hp: [42, 48],
-              pattern: [{ k: 'buff', n: 2, label: 'Ritual' }, { k: 'atk', n: 9 }, { k: 'atk', n: 9 }, { k: 'atk', n: 12 }] },
-  imp:      { name: 'Soot Imp', art: '👺', hp: [26, 32],
-              pattern: [{ k: 'atk', n: 6 }, { k: 'atkMulti', n: 3, hits: 2 }, { k: 'debuff', n: 1, label: 'Soot in Eyes' }] },
-  hound:    { name: 'Ash Hound', art: '🐺', hp: [34, 40],
-              pattern: [{ k: 'atk', n: 8 }, { k: 'atk', n: 8 }, { k: 'guard', n: 8, label: 'Crouch' }, { k: 'atk', n: 14 }] },
-  knight:   { name: 'Relic Knight', art: '♞', hp: [58, 66],
-              pattern: [{ k: 'guard', n: 12, label: 'Raise Shield' }, { k: 'atk', n: 13 }, { k: 'atk', n: 13 }, { k: 'buff', n: 2, label: 'Oath' }] },
-  widow:    { name: 'Glass Widow', art: '🕷️', hp: [38, 44],
-              pattern: [{ k: 'debuff', n: 2, label: 'Web' }, { k: 'atkMulti', n: 4, hits: 3 }, { k: 'atk', n: 11 }] },
-  golem:    { name: 'Furnace Golem', art: '🗿', hp: [72, 82],
-              pattern: [{ k: 'atk', n: 10 }, { k: 'guard', n: 16, label: 'Slag Shell' }, { k: 'atk', n: 17 }, { k: 'atk', n: 10 }] },
-  acolyte:  { name: 'Bell Acolyte', art: '🔔', hp: [30, 36],
-              pattern: [{ k: 'summon', id: 'imp', label: 'Ring the Bell' }, { k: 'atk', n: 7 }, { k: 'guard', n: 10, label: 'Chime Guard' }] },
+AR.ENEMIES = {
+  ash_imp: { name: 'Ash Imp', art: '👺', hp: [24, 30], moves: [
+    { kind: 'attack', dmg: 6 }, { kind: 'attack', dmg: 8 }, { kind: 'debuff', weak: 1 }] },
+  cinder_hound: { name: 'Cinder Hound', art: '🐺', hp: [30, 38], moves: [
+    { kind: 'multi', dmg: 3, hits: 2 }, { kind: 'attack', dmg: 9 }, { kind: 'buff', str: 1 }] },
+  grave_acolyte: { name: 'Grave Acolyte', art: '🧙', hp: [34, 42], moves: [
+    { kind: 'attack', dmg: 7 }, { kind: 'debuff', vuln: 1 }, { kind: 'guard', block: 10 }] },
+  rust_knight: { name: 'Rust Knight', art: '♞', hp: [48, 58], moves: [
+    { kind: 'attack', dmg: 11 }, { kind: 'guard', block: 12 }, { kind: 'attack', dmg: 13 }] },
+  bell_wraith: { name: 'Bell Wraith', art: '👻', hp: [40, 48], moves: [
+    { kind: 'multi', dmg: 4, hits: 2 }, { kind: 'debuff', weak: 2 }, { kind: 'attack', dmg: 10 }] },
+  wax_golem: { name: 'Wax Golem', art: '🗿', hp: [62, 74], moves: [
+    { kind: 'attack', dmg: 12 }, { kind: 'guard', block: 14 }, { kind: 'attack', dmg: 15 }] },
+  thorn_priest: { name: 'Thorn Priest', art: '🌹', hp: [44, 52], moves: [
+    { kind: 'attack', dmg: 8 }, { kind: 'buff', str: 2 }, { kind: 'multi', dmg: 3, hits: 3 }] },
+  ember_bat: { name: 'Ember Bat', art: '🦇', hp: [20, 26], moves: [
+    { kind: 'multi', dmg: 2, hits: 3 }, { kind: 'attack', dmg: 7 }] },
+  crypt_spider: { name: 'Crypt Spider', art: '🕷️', hp: [36, 44], moves: [
+    { kind: 'attack', dmg: 9 }, { kind: 'debuff', weak: 1 }, { kind: 'multi', dmg: 4, hits: 2 }] },
   // ---- elites ----
-  sentinel: { name: 'ELITE · Brass Sentinel', art: '🤖', hp: [104, 112], elite: true,
-              pattern: [{ k: 'atk', n: 14 }, { k: 'guard', n: 20, label: 'Fortify' }, { k: 'atkMulti', n: 6, hits: 3 }, { k: 'buff', n: 3, label: 'Overwind' }] },
-  pyromancer:{ name: 'ELITE · Pyromancer', art: '🧝', hp: [88, 96], elite: true,
-              pattern: [{ k: 'atkMulti', n: 5, hits: 2 }, { k: 'debuff', n: 2, label: 'Smoke Veil' }, { k: 'atk', n: 19 }, { k: 'guard', n: 12, label: 'Flame Ward' }] },
+  reliquary_warden: { name: 'Reliquary Warden', art: '🛡️', hp: [105, 120], elite: 1, moves: [
+    { kind: 'attack', dmg: 14 }, { kind: 'guard', block: 18 }, { kind: 'multi', dmg: 5, hits: 3 }, { kind: 'buff', str: 2 }] },
+  mother_of_moths: { name: 'Mother of Moths', art: '🦋', hp: [92, 108], elite: 1, moves: [
+    { kind: 'summon', minion: 'ember_bat' }, { kind: 'attack', dmg: 12 }, { kind: 'debuff', vuln: 2 }, { kind: 'multi', dmg: 4, hits: 3 }] },
   // ---- boss ----
-  saint:    { name: 'THE ASHEN SAINT', art: '👼', hp: [196, 196], boss: true,
-              pattern: [{ k: 'atk', n: 16 }, { k: 'summon', id: 'cultist', label: 'Call the Faithful' },
-                        { k: 'atkMulti', n: 7, hits: 3 }, { k: 'guard', n: 24, label: 'Halo of Ash' },
-                        { k: 'buff', n: 3, label: 'Ascension' }, { k: 'atk', n: 24 }] },
+  ashen_saint: { name: 'The Ashen Saint', art: '😇', hp: [185, 185], boss: 1, moves: [
+    { kind: 'attack', dmg: 15 }, { kind: 'debuff', weak: 2 }, { kind: 'multi', dmg: 5, hits: 3 },
+    { kind: 'guard', block: 20 }, { kind: 'attack', dmg: 18 }, { kind: 'buff', str: 2 }] },
 };
 
-export function intentLabel(intent, strength = 0) {
-  const bonus = strength;
-  switch (intent.k) {
-    case 'atk': return { icon: '⚔️', text: `${intent.n + bonus}`, sub: 'attack', cls: '' };
-    case 'atkMulti': return { icon: '⚔️', text: `${intent.n + bonus}×${intent.hits}`, sub: 'attack', cls: '' };
-    case 'guard': return { icon: '🛡️', text: `${intent.n}`, sub: intent.label || 'guard', cls: 'guard' };
-    case 'buff': return { icon: '⬆️', text: `+${intent.n} Str`, sub: intent.label || 'buff', cls: 'buff' };
-    case 'debuff': return { icon: '🌫️', text: 'Debuff', sub: intent.label || '', cls: 'buff' };
-    case 'summon': return { icon: '🔔', text: 'Summon', sub: intent.label || '', cls: 'buff' };
-    default: return { icon: '❓', text: '?', sub: '', cls: '' };
-  }
-}
+AR.ENCOUNTERS = {
+  early: [['ash_imp'], ['ember_bat', 'ember_bat'], ['cinder_hound'], ['ash_imp', 'ember_bat']],
+  mid: [['rust_knight'], ['grave_acolyte', 'ash_imp'], ['bell_wraith'], ['crypt_spider', 'ember_bat'], ['thorn_priest']],
+  late: [['wax_golem'], ['rust_knight', 'grave_acolyte'], ['bell_wraith', 'crypt_spider'], ['thorn_priest', 'cinder_hound']],
+  elite: [['reliquary_warden'], ['mother_of_moths']],
+  boss: [['ashen_saint']],
+};
 
-// Encounter tables by act depth: early rooms teach, late rooms test.
-export function encounterFor(rng, floor, kind) {
-  if (kind === 'boss') return ['saint'];
-  if (kind === 'elite') return [rng.pick(['sentinel', 'pyromancer'])];
-  const early = [['cultist'], ['imp', 'imp'], ['hound'], ['imp', 'cultist']];
-  const mid = [['knight'], ['widow', 'imp'], ['hound', 'hound'], ['acolyte'], ['cultist', 'hound']];
-  const late = [['golem'], ['knight', 'widow'], ['acolyte', 'hound'], ['golem', 'imp'], ['knight', 'cultist']];
-  const table = floor <= 2 ? early : floor <= 5 ? mid : late;
-  return rng.pick(table).slice();
-}
+AR.intentLabel = function intentLabel(move, enemy) {
+  const str = enemy.str || 0;
+  switch (move.kind) {
+    case 'attack': return { cls: '', text: `⚔️ ${move.dmg + str} attack` };
+    case 'multi': return { cls: '', text: `⚔️ ${move.dmg + str}×${move.hits} attack` };
+    case 'guard': return { cls: 'guard', text: `🛡️ Guard ${move.block}` };
+    case 'buff': return { cls: 'buff', text: `⬆️ +${move.str} Strength` };
+    case 'debuff': return { cls: 'debuff', text: move.weak ? `⬇️ ${move.weak} Weak on you` : `⬇️ ${move.vuln} Vulnerable on you` };
+    case 'summon': return { cls: 'buff', text: '✨ Summoning!' };
+    default: return { cls: '', text: '…' };
+  }
+};
