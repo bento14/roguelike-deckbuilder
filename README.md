@@ -13,7 +13,7 @@ waits on floor 9 and enrages at half health.
 ## Play
 
 Static files, no build, no network: open `game/index.html` in a browser,
-or `bun serve.ts` and visit http://localhost:8077/.
+or `node serve.ts` and visit http://localhost:8077/.
 
 - **Mouse:** click a glowing room, click cards, click a target enemy.
 - **Keys:** 1–9 play cards, E ends the turn, D shows your deck, Esc closes.
