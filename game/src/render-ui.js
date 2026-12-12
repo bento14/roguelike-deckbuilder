@@ -27,7 +27,7 @@ AR.cardHtml = function cardHtml(inst, attrs = '', style = '') {
   return `<div class="card ${def.type} ${def.rarity}${unplayable ? ' unplayable' : ''}" ${attrs} style="${style}">
     <div class="cost">${cost}</div>
     <div class="cname">${def.name}${inst.up ? ' <span class="up">+</span>' : ''}</div>
-    <div class="cart">${def.art}</div>
+    <div class="cart">${AR.cardArt(inst)}</div>
     <div class="ctype">${def.type} · ${def.rarity}</div>
     <div class="ctext">${def.text}</div></div>`;
 };
@@ -91,19 +91,40 @@ AR.fighterBadges = function fighterBadges(e) {
   return b.join('');
 };
 
+AR.deckChips = function deckChips() {
+  const counts = {};
+  for (const inst of AR.G.deck) {
+    const key = AR.cardDef(inst).name + (inst.up ? '+' : '');
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return Object.entries(counts).map(([name, n]) =>
+    `<span class="deckchip">${name}${n > 1 ? ' ×' + n : ''}</span>`).join('');
+};
+
 AR.renderBoard = function renderBoard() {
   const G = AR.G, c = G.combat;
   if (!c) {
-    $('board').innerHTML = `<div class="backdrop"></div><div class="floorline"></div>
-      <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:30px">
-      <div style="font-size:90px">🏯</div>
-      <div style="font-size:30px;color:#f0c97a;letter-spacing:2px">${G.screen === 'map' ? 'CHOOSE YOUR ROAD' : 'THE RELIQUARY AWAITS'}</div>
-      <p style="font-size:17px;color:#d9cba8;max-width:560px;line-height:1.5">Nine floors of ash and gold. Draft cards, stack Ember,
-      read every enemy intent, and burn the Ashen Saint on floor 9. Click a glowing room on the map.</p>
-      ${G.screen === 'map' ? `<div style="display:flex;gap:18px;margin-top:8px">${AR.availableNodes().map((n) =>
-        `<button class="choicebtn" data-room="${n.id}" style="min-width:0;text-align:center;font-size:19px">
-          <span style="font-size:34px">${AR.NODE_ART[n.type]}</span><br>Floor ${n.floor}: ${AR.NODE_NAME[n.type]}</button>`).join('')}</div>
-        <div style="font-size:15px;color:#9a8a6a">🂠 ${G.deck.length}-card deck · 🧿 ${G.relics.length} relics · ⚔️ ${G.stats.fights} fights won this run</div>` : ''}
+    const relicLine = G.relics.map((r) =>
+      `<span class="deckchip gold">${AR.RELICS[r].art} ${AR.RELICS[r].name}</span>`).join('');
+    $('board').innerHTML = `${AR.sceneBackdrop()}
+      <div class="mapscreen">
+      <div class="maphero">${AR.portrait('pilgrim')}
+        <div class="mapheroname">The Pilgrim<br><span>❤️ ${G.hp}/${G.maxHp} · 🪙 ${G.gold} gold</span></div></div>
+      <div class="mapmain">
+      <div class="maptitle">${G.screen === 'map' ? 'CHOOSE YOUR ROAD' : 'THE RELIQUARY AWAITS'}</div>
+      <p class="mapblurb">Nine floors of ash and gold. Draft a card after every fight, stack 🔥 Ember,
+      crack armor with 💔 Vulnerable, read each enemy's intent — and burn the Ashen Saint on floor 9.</p>
+      ${G.screen === 'map' ? `<div class="roomrow">${AR.availableNodes().map((n) =>
+        `<button class="choicebtn roomcard" data-room="${n.id}">
+          <span class="roomart">${AR.NODE_ART[n.type]}</span>
+          Floor ${n.floor}: ${AR.NODE_NAME[n.type]}
+          <span class="roomhint">${AR.ROOM_HINT[n.type] || ''}</span></button>`).join('')}</div>` : ''}
+      <div class="runstrip">🂠 Deck (${G.deck.length}) · 🧿 ${G.relics.length} relics · ⚔️ ${G.stats.fights} fights won · 💀 ${G.stats.elites} elites slain · 🃏 ${G.stats.cardsPlayed} cards played</div>
+      <div class="chiprow">${AR.deckChips()}</div>
+      <div class="chiprow">${relicLine}</div>
+      </div>
+      <div class="mapboss">${AR.portrait('ashen_saint')}
+        <div class="mapheroname">Floor 9<br><span>The Ashen Saint waits</span></div></div>
       </div>`;
     document.querySelectorAll('[data-room]').forEach((el) =>
       el.onclick = () => { AR.sfx.unlock(); AR.enterNode(G.map.byId[el.dataset.room]); });
@@ -132,18 +153,18 @@ AR.renderBoard = function renderBoard() {
     return `<div class="fighter${e.boss ? ' boss' : c.enemies.length > 2 ? ' small' : ''}${targetable ? ' targetable' : ''}"
         data-enemy="${i}" style="left:${centers[i] - 110}px;top:${e.boss ? 76 : 92}px;width:220px">
       <div class="intent ${intent.cls}">${intent.text}</div>
-      <span class="sprite">${e.art}</span>
+      <span class="sprite">${AR.portrait(e.id)}</span>
       <div class="fname">${e.elite ? '💀 ' : ''}${e.name}${e.enraged ? ' 😡' : ''}</div>
       <div class="fhp hpbar"><div class="hpfill" style="width:${100 * e.hp / e.maxHp}%"></div>
         <div class="hptext">❤️ ${e.hp} / ${e.maxHp}</div></div>
       <div class="badges">${AR.fighterBadges(e)}</div></div>`;
   }).join('');
-  $('board').innerHTML = `<div class="backdrop"></div><div class="floorline"></div>
+  $('board').innerHTML = `${AR.sceneBackdrop()}
     <div id="banner" class="${incoming === 0 ? 'calm' : ''}">${incoming > 0
       ? `⚠️ Incoming attack: ${incoming} damage — you have ${c.block} Block`
       : '✨ No attack incoming — strike freely!'}</div>
-    <div class="fighter" style="left:80px;top:118px;width:220px">
-      <span class="sprite">🧕</span>
+    <div class="fighter" style="left:80px;top:96px;width:220px">
+      <span class="sprite">${AR.portrait('pilgrim')}</span>
       <div class="fname">The Pilgrim</div>
       <div class="fhp hpbar"><div class="hpfill" style="width:${100 * G.hp / G.maxHp}%"></div>
         <div class="hptext">❤️ ${G.hp} / ${G.maxHp}</div></div>
@@ -157,9 +178,17 @@ AR.renderBoard = function renderBoard() {
 
 AR.renderHand = function renderHand() {
   const G = AR.G, c = G.combat;
-  if (!c) { $('handbar').innerHTML = ''; return; }
+  if (!c) { // between fights the hand bar becomes your deck, fanned out
+    const fan = G.deck.slice(0, 8).map((inst, i) => {
+      const rot = (i - 3.5) * 3;
+      return AR.cardHtml(inst, '', `left:${150 + i * 92}px;bottom:${2 + Math.abs(i - 3.5) * 4}px;transform:rotate(${rot}deg);z-index:${10 + i}`);
+    }).join('');
+    $('handbar').innerHTML = `<div class="deckstrip-label">🂠 YOUR DECK (${G.deck.length}) — draft after fights, forge at rests, thin it at shops</div>
+      <div id="hand" class="deckfan">${fan}</div>`;
+    return;
+  }
   const n = c.hand.length;
-  const spacing = n > 1 ? Math.min(104, 440 / (n - 1)) : 0;
+  const spacing = n > 1 ? Math.min(108, 450 / (n - 1)) : 0;
   const startX = 252 - ((n - 1) * spacing) / 2;
   const cards = c.hand.map((inst, i) => {
     const rot = (i - (n - 1) / 2) * 3.5;
@@ -197,7 +226,8 @@ AR.renderOverlay = function renderOverlay() {
       <div class="deckgrid">${G.deck.map((inst) => AR.cardHtml(inst)).join('')}</div>
       <button class="bigbtn" id="ov-close">Close (Esc)</button></div>`;
   } else if (G.screen === 'title') {
-    html = `<div class="panel"><div style="font-size:84px">🔥🏯🔥</div>
+    html = `<div class="panel titlepanel">${AR.sceneBackdrop()}
+      <div class="titleart">${AR.portrait('pilgrim')}${AR.portrait('ashen_saint')}</div>
       <h1>ASHEN RELIQUARY</h1>
       <p>A roguelike deckbuilder. Climb 9 floors of a burning reliquary: draft cards after every fight,
       stack <b>🔥 Ember</b>, crack armor with <b>💔 Vulnerable</b>, and read each enemy's intent before it hits.
@@ -206,10 +236,13 @@ AR.renderOverlay = function renderOverlay() {
       <div class="keys">Mouse: click cards &amp; targets · Keys 1-9 play cards · E end turn · D deck · Esc close</div></div>`;
   } else if (G.screen === 'reward') {
     const r = G.reward;
-    html = `<div class="panel"><h2>🏆 VICTORY! +${r.gold} gold</h2>
+    html = `<div class="panel rewardpanel">${AR.sceneBackdrop()}
+      <h2>🏆 VICTORY! +${r.gold} gold</h2>
       ${r.relic ? `<p>Elite slain! Relic gained: <b>${AR.RELICS[r.relic].art} ${AR.RELICS[r.relic].name}</b> — ${AR.RELICS[r.relic].text}</p>` : ''}
-      <p>Draft 1 card into your deck (${G.deck.length} cards):</p>
-      <div class="draftrow">${r.cards.map((id, i) => AR.cardHtml({ id, up: false }, `data-draft="${i}"`)).join('')}</div>
+      <p>Draft 1 card into your deck (${G.deck.length} cards) — combos win runs: Ember + Vulnerable + a finisher.</p>
+      <div class="draftrow big">${r.cards.map((id, i) => AR.cardHtml({ id, up: false }, `data-draft="${i}"`)).join('')}</div>
+      <div class="runstrip">❤️ ${G.hp}/${G.maxHp} · 🪙 ${G.gold} gold · 🏯 Floor ${G.floor}/9 · 🧿 ${G.relics.length} relics · ⚔️ ${G.stats.fights} fights won</div>
+      <div class="chiprow">${AR.deckChips()}</div>
       <button class="choicebtn" id="ov-skip" style="min-width:0">Skip — keep the deck lean</button></div>`;
   } else if (G.screen === 'rest') {
     const heal = Math.round(G.maxHp * 0.3);
