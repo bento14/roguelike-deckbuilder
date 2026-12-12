@@ -1,4 +1,4 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -7,7 +7,22 @@
 <link rel="stylesheet" href="src/style.css">
 </head>
 <body>
-<div id="app"></div>
-<script type="module" src="src/main.js"></script>
+<div id="fit"><div id="stage">
+  <header id="topbar"></header>
+  <aside id="maprail"></aside>
+  <main id="board"></main>
+  <section id="handbar"></section>
+  <div id="overlay"></div>
+  <div id="floaters"></div>
+  <div id="tooltip"></div>
+</div></div>
+<script src="src/seeded-rng.js"></script>
+<script src="src/cards-data.js"></script>
+<script src="src/enemies-data.js"></script>
+<script src="src/run-map.js"></script>
+<script src="src/audio-synth.js"></script>
+<script src="src/combat-engine.js"></script>
+<script src="src/render-ui.js"></script>
+<script src="src/main.js"></script>
 </body>
 </html>
