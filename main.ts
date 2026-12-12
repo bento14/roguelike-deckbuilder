@@ -1,4 +1,8 @@
-// Ashen Reliquary — hand-in program (Node 22, standard library only).
+// Ashen Reliquary v3 — hand-in program (Node 22, standard library only).
+// v3 replaces every emoji sprite with hand-drawn inline SVG (art-svg.js):
+// illustrated fighter portraits, a scene on every card, and the reliquary
+// hall behind each screen, so deck, hand, energy, intents and the map of
+// rooms read clearly even shrunk to a contact sheet.
 // The game is the static site under game/ beside this file: plain HTML,
 // CSS and classic scripts, no build step and no network request. This
 // program copies game/ and screenshots/ into the output directory
