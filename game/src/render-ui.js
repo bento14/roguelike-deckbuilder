@@ -1,243 +1,305 @@
-// Renderer: builds the whole 1280x720 stage from state each frame of
-// play — top bar (HP/gold/floor/relics/potions), the always-visible map
-// rail, the battlefield (hero, enemies with readable intents, log), and
-// the hand with energy orb, draw/discard piles and End Turn. Overlays
-// (reward, shop, rest, event, deck view, title, end) layer on top.
-// Everything a screenshot must prove is on the combat screen at once:
-// deck, hand, energy counter, enemies with intents, map of rooms.
+/* render-ui.js — draws top bar, map rail, combat board, hand and overlays.
+   The map rail is ALWAYS visible, even mid-combat, so the road ahead and
+   the fight share every screen. */
+'use strict';
 
-import { cardDef } from './cards-data.js';
-import { intentLabel } from './enemies-data.js';
-import { NODE_ICON, NODE_NAME, NODE_FILL, availableNodes } from './run-map.js';
-import { currentIntent, aliveEnemies } from './combat-engine.js';
+const $ = (id) => document.getElementById(id);
+AR.enemyCenters = (n) => (n <= 1 ? [690] : n === 2 ? [580, 845] : [500, 695, 890]);
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-
-export function cardHtml(inst, opts = {}) {
-  const d = cardDef(inst);
-  const rot = opts.rot ?? 0;
-  return `<div class="card ${d.type} ${d.rarity} ${opts.cls || ''}" data-card="${opts.index ?? ''}"
-      style="transform:rotate(${rot}deg) translateY(${Math.abs(rot) * 2.2}px)" title="${esc(d.name)}">
-    <div class="cost">${d.cost}</div>${opts.key ? `<div class="key">${opts.key}</div>` : ''}
-    <div class="cname">${esc(d.name)}</div>
-    <div class="art">${d.art}</div>
-    <div class="ctype">${d.type}${d.exhaust ? ' · exhaust' : ''}</div>
-    <div class="ctext">${d.text}</div>
-    <div class="rarity">${d.rarity === 'starter' ? '✦ starter' : '✦ ' + d.rarity}</div>
-  </div>`;
-}
-
-function mapRail(state) {
-  const { run } = state;
-  const avail = new Set(availableNodes(run.map, run.nodeId).map((n) => n.id));
-  const edges = run.map.nodes.flatMap((n) => n.edges.map((to) => {
-    const m = run.map.nodes[to];
-    const taken = run.path.includes(n.id) && run.path.includes(to);
-    return `<line class="edge ${taken ? 'taken' : ''}" x1="${n.x}" y1="${n.y}" x2="${m.x}" y2="${m.y}"/>`;
-  })).join('');
-  const nodes = run.map.nodes.map((n) => {
-    const cls = n.id === run.nodeId ? 'done' : avail.has(n.id) && state.screen === 'map' ? 'avail'
-      : n.done ? 'done' : 'locked';
-    const r = n.kind === 'boss' ? 25 : 19;
-    return `<g class="node ${cls}" data-node="${n.id}">
-      <circle cx="${n.x}" cy="${n.y}" r="${r}" fill="${NODE_FILL[n.kind]}"/>
-      <text x="${n.x}" y="${n.y + 1}">${n.done && n.id !== run.nodeId ? '✔️' : NODE_ICON[n.kind]}</text>
-      <title>${NODE_NAME[n.kind]} — floor ${n.row + 1}</title></g>`;
-  }).join('');
-  const short = { fight: 'Fight', elite: 'Elite', rest: 'Rest', shop: 'Shop', treasure: 'Treasure', event: 'Event', boss: 'Boss 👼' };
-  const legend = Object.keys(short).map((k) => `<span>${NODE_ICON[k]} ${short[k]}</span>`).join('');
-  return `<div id="maprail"><h3>🗺️ THE ROAD</h3>
-    <div class="sub">9 floors · ends at the Saint 👼</div>
-    <svg id="mapsvg" viewBox="0 0 212 478">${edges}${nodes}</svg>
-    <div id="maplegend">${legend}</div></div>`;
-}
-
-function topBar(state) {
-  const { run } = state;
-  const hpPct = Math.max(0, (run.hp / run.maxHp) * 100);
-  const relics = run.relics.map((r) => `<div class="relic" title="${esc(r.name)} — ${esc(r.text)}">${r.art}</div>`).join('');
-  const potions = [0, 1, 2].map((i) => {
-    const p = run.potions[i];
-    return p ? `<div class="potion" data-potion="${i}" title="${esc(p.name)} — ${esc(p.text)} (click, then target if needed)">${p.art}</div>`
-             : '<div class="potion empty" title="Empty potion slot">·</div>';
-  }).join('');
-  return `<div id="topbar">
-    <div class="title">🔥 Ashen Reliquary</div>
-    <div class="hpbar"><i style="width:${hpPct}%"></i><span>❤️ ${run.hp} / ${run.maxHp}</span></div>
-    <div class="stat">🪙 <b>${run.gold}</b></div>
-    <div class="stat">🏯 Floor <b>${run.floor + 1}/9</b></div>
-    <div class="stat" id="deckbtn" style="cursor:pointer" title="View your deck (D)">🃏 Deck <b>${run.deck.length}</b></div>
-    <div class="relics">${relics}</div>${potions}
-  </div>`;
-}
-
-function badges(e) {
-  const b = [];
-  if (e.block > 0) b.push(`<span class="badge block">🛡️ ${e.block} Block</span>`);
-  if (e.strength) b.push(`<span class="badge">💪 +${e.strength} Str</span>`);
-  if (e.ember > 0) b.push(`<span class="badge bad">🔥 ${e.ember} Ember</span>`);
-  if (e.vulnerable > 0) b.push(`<span class="badge bad">🎯 Vulnerable ${e.vulnerable}</span>`);
-  if (e.weak > 0) b.push(`<span class="badge bad">🌫️ Weak ${e.weak}</span>`);
-  return `<div class="badges">${b.join('')}</div>`;
-}
-
-function battlefield(state) {
-  const { run, combat: c } = state;
-  if (!c) return `<div id="field"><div id="floorline"></div>
-    <div id="banner"><div class="big">${state.banner || 'Choose your road'}</div>
-    <div class="small">${state.bannerSub || 'Click a glowing room on the map — every route ends at the Ashen Saint.'}</div></div>
-    <div class="actor" style="left:120px"><div class="sprite">🧙‍♂️</div>
-      <div class="name">The Pilgrim</div>
-      <div class="ehp"><i style="width:${(run.hp / run.maxHp) * 100}%"></i><span>${run.hp} / ${run.maxHp}</span></div>
-      <div class="badges"><span class="badge">🃏 Deck of ${run.deck.length}</span><span class="badge">🪙 ${run.gold} gold</span></div>
-    </div></div>`;
-  const foes = c.enemies;
-  const spread = foes.length === 1 ? [500] : foes.length === 2 ? [375, 625] : [285, 500, 715];
-  const enemyHtml = foes.map((e, i) => {
-    const intent = intentLabel(currentIntent(e), e.strength);
-    const targetable = state.selected !== null && !e.dead ? 'targetable' : '';
-    return `<div class="actor ${e.dead ? 'dead' : ''} ${targetable}" data-enemy="${i}" style="left:${spread[i] ?? 880}px">
-      ${e.dead ? '' : `<div class="intent ${intent.cls}" title="Intent: ${intent.sub}">${intent.icon} ${intent.text} <small>${intent.sub}</small></div>`}
-      <div class="sprite">${e.art}</div>
-      <div class="name">${esc(e.name)}</div>
-      <div class="ehp"><i style="width:${Math.max(0, (e.hp / e.maxHp) * 100)}%"></i><span>${e.hp} / ${e.maxHp}</span></div>
-      ${badges(e)}</div>`;
-  }).join('');
-  const pb = [];
-  if (c.playerBlock > 0) pb.push(`<span class="badge block">🛡️ ${c.playerBlock} Block</span>`);
-  if (c.strength) pb.push(`<span class="badge">💪 +${c.strength} Str</span>`);
-  if (c.dexterity) pb.push(`<span class="badge">👣 +${c.dexterity} Dex</span>`);
-  if (c.powers.emberBonus) pb.push(`<span class="badge">♨️ Ember +${c.powers.emberBonus}</span>`);
-  if (c.powers.retainBlock) pb.push('<span class="badge">🏰 Block retained</span>');
-  if (c.powers.thorns) pb.push(`<span class="badge">🌵 Thorns ${c.powers.thorns}</span>`);
-  if (c.weak > 0) pb.push(`<span class="badge bad">🌫️ Weak ${c.weak}</span>`);
-  if (c.vulnerable > 0) pb.push(`<span class="badge bad">🎯 Vulnerable ${c.vulnerable}</span>`);
-  const incoming = aliveEnemies(c).reduce((sum, e) => {
-    const it = currentIntent(e);
-    return sum + (it.k === 'atk' ? it.n + e.strength : it.k === 'atkMulti' ? (it.n + e.strength) * it.hits : 0);
-  }, 0);
-  return `<div id="field"><div id="floorline"></div>
-    <div id="banner"><div class="big">${state.banner || `Turn ${c.turn}`}</div>
-      <div class="small">${state.bannerSub || (incoming > 0
-        ? `⚠️ Incoming attack: <b>${incoming}</b> — you have 🛡️ ${c.playerBlock} Block. Play cards, then End Turn.`
-        : 'No attack incoming — spend energy on setup, draw and powers.')}</div></div>
-    <div id="log">${c.log.map((l) => `<div>${l}</div>`).join('')}</div>
-    <div class="actor" id="hero" style="left:96px">
-      <div class="sprite">🧙‍♂️</div><div class="name">The Pilgrim</div>
-      <div class="ehp"><i style="width:${(run.hp / run.maxHp) * 100}%"></i><span>${run.hp} / ${run.maxHp}</span></div>
-      <div class="badges">${pb.join('') || '<span class="badge">no Block yet</span>'}</div>
-    </div>${enemyHtml}</div>`;
-}
-
-function handZone(state) {
-  const c = state.combat;
-  if (!c) return `<div id="handzone">
-    <div id="energy"><div><b>3/3</b><small>ENERGY</small></div></div>
-    <div class="pile" id="drawpile"><div><b>${state.run.deck.length}</b><small>🃏 DECK</small></div></div>
-    <div id="hand">${state.run.deck.slice(0, 5).map((inst, i) =>
-      cardHtml(inst, { rot: (i - 2) * 4 })).join('')}</div>
-    <button id="endturn" disabled>Pick a room 🗺️</button></div>`;
-  const n = c.hand.length;
-  const cards = c.hand.map((inst, i) => {
-    const d = cardDef(inst);
-    const rot = n > 1 ? (i - (n - 1) / 2) * Math.min(5, 26 / n) : 0;
-    return cardHtml(inst, { index: i, rot, key: i + 1,
-      cls: `${d.cost > c.energy ? 'unplayable' : ''} ${state.selected === i ? 'selected' : ''}` });
-  }).join('');
-  return `<div id="handzone">
-    <div id="energy" title="Energy: spend it on cards, refills each turn"><div><b>${c.energy}/${c.maxEnergy}</b><small>⚡ ENERGY</small></div></div>
-    <div class="pile" id="drawpile" title="Draw pile"><div><b>${c.drawPile.length}</b><small>🃏 DRAW</small></div></div>
-    <div id="hand">${cards || '<div style="color:#c9a86a;font-size:19px;padding-bottom:80px">Hand empty — End Turn to draw 5.</div>'}</div>
-    <div class="pile" id="discardpile" title="Discard pile (reshuffles when draw runs out)"><div><b>${c.discard.length}</b><small>🗑️ DISCARD</small></div></div>
-    <button id="endturn">End Turn ⏭️</button>
-  </div>${state.selected !== null ? '<div id="hint">🎯 Click an enemy to strike — or press Esc to cancel. Keys 1–9 play cards, E ends turn.</div>' : ''}`;
-}
-
-function overlay(state) {
-  const o = state.overlay;
-  if (!o) return '';
-  if (o.kind === 'reward') return `<div class="overlay"><h2>🏆 Victory! +${o.gold} gold</h2>
-    <p>${o.relic ? `Relic claimed: <b>${o.relic.art} ${esc(o.relic.name)}</b> — ${esc(o.relic.text)}<br>` : ''}
-       Choose <b>1 card</b> to add to your deck of ${state.run.deck.length} — or skip to keep it lean.</p>
-    <div class="choices">${o.cards.map((inst, i) => cardHtml(inst, { index: i })).join('')}</div>
-    <button class="bigbtn" id="skipbtn">Skip card →</button></div>`;
-  if (o.kind === 'shop') return `<div class="overlay"><h2>🛒 The Relic Peddler</h2>
-    <p>“Gold for power, pilgrim. You have <b>🪙 ${state.run.gold}</b>.”</p>
-    <div class="shoprow">${o.items.map((it, i) => `<div class="shopitem ${it.sold ? 'sold' : ''}">
-      ${cardHtml(it.card, { index: i })}<div class="price">🪙 ${it.price}</div></div>`).join('')}
-      <div class="shopitem ${o.healSold ? 'sold' : ''}"><div class="card skill uncommon" data-shopheal="1">
-        <div class="cname">Mending Soup</div><div class="art">🍲</div><div class="ctype">service</div>
-        <div class="ctext">Heal <b>25</b> HP now.</div><div class="rarity">✦ peddler</div></div>
-        <div class="price">🪙 60</div></div></div>
-    <button class="bigbtn" id="leavebtn">Leave shop →</button></div>`;
-  if (o.kind === 'rest') return `<div class="overlay"><h2>🔥 A Quiet Shrine</h2>
-    <p>Rest by the fire, or hammer one card into something greater. (HP ${state.run.hp}/${state.run.maxHp})</p>
-    <div class="choices">
-      <button class="bigbtn" id="healbtn">😴 Rest — heal 30% (${Math.round(state.run.maxHp * 0.3)} HP)</button>
-      <button class="bigbtn" id="upgradebtn">⚒️ Upgrade a card</button>
-    </div></div>`;
-  if (o.kind === 'upgrade') return `<div class="overlay"><h2>⚒️ Choose a card to upgrade</h2>
-    <p>Upgraded cards gain +3 to their numbers, forever.</p>
-    <div class="deckgrid">${state.run.deck.map((inst, i) =>
-      inst.up ? '' : cardHtml(inst, { index: i })).join('')}</div></div>`;
-  if (o.kind === 'event') return `<div class="overlay"><h2>${o.title}</h2><p>${o.text}</p>
-    <div class="choices">${o.options.map((op, i) =>
-      `<button class="bigbtn" data-event="${i}">${op.label}</button>`).join('')}</div></div>`;
-  if (o.kind === 'deck') return `<div class="overlay"><h2>🃏 Your Deck (${state.run.deck.length} cards)</h2>
-    <p>Every draw is a plan: strikes to kill, guards to live, Kindle to burn.</p>
-    <div class="deckgrid">${state.run.deck.map((inst) => cardHtml(inst)).join('')}</div>
-    <button class="bigbtn" id="closebtn">Close (D)</button></div>`;
-  if (o.kind === 'treasure') return `<div class="overlay"><h2>🎁 A Sealed Reliquary</h2>
-    <p>Inside: <b>${o.relic.art} ${esc(o.relic.name)}</b> — ${esc(o.relic.text)}<br>And 🪙 ${o.gold} gold.</p>
-    <button class="bigbtn" id="leavebtn">Take it →</button></div>`;
-  return '';
-}
-
-export function render(state, root) {
-  if (state.screen === 'title') {
-    root.innerHTML = `<div id="stage"><div id="title">
-      <div style="font-size:64px">🔥🏺🔥</div>
-      <h1>Ashen Reliquary</h1>
-      <div class="tag">A roguelike deckbuilder — build the deck, read the intents, climb 9 floors, kill the Saint.</div>
-      <div class="how">🃏 Play cards with ⚡ energy · 🛡️ Block the attacks you can see coming · 🔥 Ember burns every turn<br>
-      🗺️ Choose your road: elites for relics, rests to heal, shops to spend · 💀 Death ends the run<br>
-      Mouse or keys 1–9 · E = End Turn · D = deck · Seed ${state.seed}</div>
-      <button class="bigbtn" id="startbtn" style="font-size:28px;padding:18px 52px">▶ Begin the Climb</button>
-    </div></div>`;
-    return;
-  }
-  if (state.screen === 'end') {
-    const r = state.run;
-    root.innerHTML = `<div id="stage"><div id="title">
-      <div style="font-size:76px">${state.won ? '👑' : '💀'}</div>
-      <h1>${state.won ? 'The Saint Falls!' : 'The Road Ends'}</h1>
-      <div class="tag">${state.won
-        ? 'The reliquary opens. Dawn, at last, over the ash.'
-        : `You fell on floor ${r.floor + 1} of 9. The deck remembers; climb again.`}</div>
-      <div class="how">🏯 Floors cleared <b>${r.floorsCleared}</b> · ⚔️ Fights won <b>${r.fightsWon}</b> ·
-        🃏 Final deck <b>${r.deck.length} cards</b> · 🏺 Relics <b>${r.relics.length}</b> · 🪙 Gold <b>${r.gold}</b><br>
-        Seed ${state.seed} — same seed, same road, better plan.</div>
-      <button class="bigbtn" id="startbtn" style="font-size:26px;padding:16px 46px">↻ New Run</button>
-    </div></div>`;
-    return;
-  }
-  root.innerHTML = `<div id="stage">${topBar(state)}${mapRail(state)}${battlefield(state)}${handZone(state)}${overlay(state)}</div>`;
-  fitStage(root);
-}
-
-export function fitStage(root) {
-  const stage = root.querySelector('#stage');
-  if (!stage) return;
-  const s = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
-  stage.style.transform = `scale(${s})`;
-}
-
-export function floatNumber(root, x, y, text, cls = '') {
-  const stage = root.querySelector('#stage');
-  if (!stage) return;
+AR.fxFloat = function fxFloat(x, y, text, color) {
   const el = document.createElement('div');
-  el.className = `floatnum ${cls}`; el.textContent = text;
-  el.style.left = `${x}px`; el.style.top = `${y}px`;
-  stage.appendChild(el);
-  setTimeout(() => el.remove(), 1050);
-}
+  el.className = 'floater'; el.textContent = text;
+  el.style.left = x + 'px'; el.style.top = y + 'px'; el.style.color = color;
+  $('floaters').appendChild(el);
+  setTimeout(() => el.remove(), 1200);
+};
+AR.fxFloatHero = (text, color) => AR.fxFloat(232 + 150, 190, text, color);
+AR.fxFloatEnemy = function fxFloatEnemy(e, text, color) {
+  const c = AR.G.combat; if (!c) return;
+  const i = c.enemies.indexOf(e);
+  AR.fxFloat(232 + AR.enemyCenters(c.enemies.length)[i] - 30, 150, text, color);
+};
+
+AR.cardHtml = function cardHtml(inst, attrs = '', style = '') {
+  const def = AR.cardDef(inst);
+  const cost = AR.G.combat ? AR.cardCost(inst) : def.cost;
+  const unplayable = AR.G.combat && cost > AR.G.combat.energy;
+  return `<div class="card ${def.type} ${def.rarity}${unplayable ? ' unplayable' : ''}" ${attrs} style="${style}">
+    <div class="cost">${cost}</div>
+    <div class="cname">${def.name}${inst.up ? ' <span class="up">+</span>' : ''}</div>
+    <div class="cart">${def.art}</div>
+    <div class="ctype">${def.type} · ${def.rarity}</div>
+    <div class="ctext">${def.text}</div></div>`;
+};
+
+AR.renderTopbar = function renderTopbar() {
+  const G = AR.G;
+  const relics = G.relics.map((r) =>
+    `<span class="relic" data-tip="<b>${AR.RELICS[r].art} ${AR.RELICS[r].name}</b><br>${AR.RELICS[r].text}">${AR.RELICS[r].art}</span>`).join('');
+  const potions = G.potions.map((p, i) => p
+    ? `<span class="potion" data-potion="${i}" data-tip="<b>${AR.POTIONS[p].art} ${AR.POTIONS[p].name}</b><br>${AR.POTIONS[p].text}<br><i>Click in combat to use.</i>">${AR.POTIONS[p].art}</span>`
+    : '<span class="potion empty">🧴</span>').join('');
+  $('topbar').innerHTML = `
+    <span class="title">🔥 ASHEN RELIQUARY</span>
+    <span class="hpwrap"><div class="hpbar"><div class="hpfill" style="width:${100 * G.hp / G.maxHp}%"></div>
+      <div class="hptext">❤️ ${G.hp} / ${G.maxHp}</div></div></span>
+    <span class="stat">🪙 ${G.gold}</span>
+    <span class="stat">🏯 Floor ${Math.max(1, G.floor)} / 9</span>
+    <button class="deckbtn" id="deckbtn">🂠 Deck (${G.deck.length})</button>
+    <span>${relics}</span><span style="margin-left:auto">${potions}</span>`;
+  $('deckbtn').onclick = () => { G.deckView = true; AR.render(); };
+  document.querySelectorAll('[data-potion]').forEach((el) =>
+    el.onclick = () => AR.usePotion(+el.dataset.potion));
+  AR.bindTooltips();
+};
+
+AR.renderMapRail = function renderMapRail() {
+  const G = AR.G, avail = AR.availableNodes().map((n) => n.id);
+  let edges = '', nodes = '';
+  for (const floor of G.map.floors) for (const node of floor) {
+    const a = AR.nodeXY(node, floor.length);
+    for (const nid of node.next) {
+      const target = G.map.byId[nid];
+      const b = AR.nodeXY(target, G.map.floors[target.floor - 1].length);
+      const taken = G.visited.includes(node.id) && G.visited.includes(nid);
+      edges += `<line class="mapedge${taken ? ' taken' : ''}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`;
+    }
+  }
+  for (const floor of G.map.floors) for (const node of floor) {
+    const { x, y } = AR.nodeXY(node, floor.length);
+    const cls = node.id === G.posId ? 'here' : avail.includes(node.id) && G.screen === 'map' ? 'avail'
+      : G.visited.includes(node.id) ? 'done' : 'locked';
+    nodes += `<g class="mapnode ${cls}" data-node="${node.id}">
+      <circle cx="${x}" cy="${y}" r="${node.type === 'boss' ? 24 : 19}"/>
+      <text x="${x}" y="${y + 1}">${AR.NODE_ART[node.type]}</text>
+      <title>Floor ${node.floor}: ${AR.NODE_NAME[node.type]}</title></g>`;
+  }
+  $('maprail').innerHTML = `<h3>🗺️ THE ROAD UP</h3>
+    <svg id="mapsvg" viewBox="0 0 212 520">${edges}${nodes}</svg>
+    <div class="legend">⚔️ Fight · 💀 Elite · 🔥 Rest<br>🛒 Shop · 🎁 Treasure · ❓ Event<br>😇 Floor 9: The Ashen Saint</div>`;
+  document.querySelectorAll('.mapnode.avail').forEach((el) =>
+    el.onclick = () => { AR.sfx.unlock(); AR.enterNode(G.map.byId[el.dataset.node]); });
+};
+
+AR.fighterBadges = function fighterBadges(e) {
+  const b = [];
+  if (e.block > 0) b.push(`<span class="badge block">🛡️ Block ${e.block}</span>`);
+  if (e.str) b.push(`<span class="badge">💪 Strength ${e.str}</span>`);
+  if (e.ember > 0) b.push(`<span class="badge ember">🔥 Ember ${e.ember}</span>`);
+  if (e.vuln > 0) b.push(`<span class="badge bad">💔 Vulnerable ${e.vuln}</span>`);
+  if (e.weak > 0) b.push(`<span class="badge bad">🥀 Weak ${e.weak}</span>`);
+  return b.join('');
+};
+
+AR.renderBoard = function renderBoard() {
+  const G = AR.G, c = G.combat;
+  if (!c) {
+    $('board').innerHTML = `<div class="backdrop"></div><div class="floorline"></div>
+      <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:30px">
+      <div style="font-size:90px">🏯</div>
+      <div style="font-size:30px;color:#f0c97a;letter-spacing:2px">${G.screen === 'map' ? 'CHOOSE YOUR ROAD' : 'THE RELIQUARY AWAITS'}</div>
+      <p style="font-size:17px;color:#d9cba8;max-width:560px;line-height:1.5">Nine floors of ash and gold. Draft cards, stack Ember,
+      read every enemy intent, and burn the Ashen Saint on floor 9. Click a glowing room on the map.</p>
+      ${G.screen === 'map' ? `<div style="display:flex;gap:18px;margin-top:8px">${AR.availableNodes().map((n) =>
+        `<button class="choicebtn" data-room="${n.id}" style="min-width:0;text-align:center;font-size:19px">
+          <span style="font-size:34px">${AR.NODE_ART[n.type]}</span><br>Floor ${n.floor}: ${AR.NODE_NAME[n.type]}</button>`).join('')}</div>
+        <div style="font-size:15px;color:#9a8a6a">🂠 ${G.deck.length}-card deck · 🧿 ${G.relics.length} relics · ⚔️ ${G.stats.fights} fights won this run</div>` : ''}
+      </div>`;
+    document.querySelectorAll('[data-room]').forEach((el) =>
+      el.onclick = () => { AR.sfx.unlock(); AR.enterNode(G.map.byId[el.dataset.room]); });
+    return;
+  }
+  const incoming = c.enemies.filter((e) => e.hp > 0).reduce((sum, e) => {
+    const m = AR.enemyMove(e);
+    return sum + (m.kind === 'attack' ? m.dmg + e.str : m.kind === 'multi' ? (m.dmg + e.str) * m.hits : 0);
+  }, 0);
+  const heroBadges = [
+    c.block > 0 ? `<span class="badge block">🛡️ Block ${c.block}</span>` : '',
+    c.str ? `<span class="badge">💪 Strength ${c.str}</span>` : '',
+    c.dex ? `<span class="badge">🪶 Dexterity ${c.dex}</span>` : '',
+    c.weak > 0 ? `<span class="badge bad">🥀 Weak ${c.weak}</span>` : '',
+    c.vuln > 0 ? `<span class="badge bad">💔 Vulnerable ${c.vuln}</span>` : '',
+    c.powers.emberBonus ? `<span class="badge ember">🔥 Ember +${c.powers.emberBonus}</span>` : '',
+    c.powers.thorns ? `<span class="badge">🌵 Thorns ${c.powers.thorns}</span>` : '',
+    c.powers.retain ? '<span class="badge block">⏳ Retain Block</span>' : '',
+  ].join('');
+  const centers = AR.enemyCenters(c.enemies.length);
+  const enemies = c.enemies.map((e, i) => {
+    if (e.hp <= 0) return `<div class="fighter" style="left:${centers[i] - 110}px;top:210px;width:220px;opacity:.35">
+      <span class="sprite" style="font-size:64px">💀</span><div class="fname">${e.name} — slain</div></div>`;
+    const intent = AR.intentLabel(AR.enemyMove(e), e);
+    const targetable = c.selected >= 0;
+    return `<div class="fighter${e.boss ? ' boss' : c.enemies.length > 2 ? ' small' : ''}${targetable ? ' targetable' : ''}"
+        data-enemy="${i}" style="left:${centers[i] - 110}px;top:${e.boss ? 76 : 92}px;width:220px">
+      <div class="intent ${intent.cls}">${intent.text}</div>
+      <span class="sprite">${e.art}</span>
+      <div class="fname">${e.elite ? '💀 ' : ''}${e.name}${e.enraged ? ' 😡' : ''}</div>
+      <div class="fhp hpbar"><div class="hpfill" style="width:${100 * e.hp / e.maxHp}%"></div>
+        <div class="hptext">❤️ ${e.hp} / ${e.maxHp}</div></div>
+      <div class="badges">${AR.fighterBadges(e)}</div></div>`;
+  }).join('');
+  $('board').innerHTML = `<div class="backdrop"></div><div class="floorline"></div>
+    <div id="banner" class="${incoming === 0 ? 'calm' : ''}">${incoming > 0
+      ? `⚠️ Incoming attack: ${incoming} damage — you have ${c.block} Block`
+      : '✨ No attack incoming — strike freely!'}</div>
+    <div class="fighter" style="left:80px;top:118px;width:220px">
+      <span class="sprite">🧕</span>
+      <div class="fname">The Pilgrim</div>
+      <div class="fhp hpbar"><div class="hpfill" style="width:${100 * G.hp / G.maxHp}%"></div>
+        <div class="hptext">❤️ ${G.hp} / ${G.maxHp}</div></div>
+      <div class="badges">${heroBadges}</div></div>
+    ${enemies}
+    <div id="combatlog" style="left:10px;right:auto;top:auto;bottom:8px">${c.log.map((l) => `<div>${l}</div>`).join('')}</div>`;
+  document.querySelectorAll('[data-enemy]').forEach((el) => {
+    el.onclick = () => { if (c.selected >= 0) AR.playCard(c.selected, +el.dataset.enemy); };
+  });
+};
+
+AR.renderHand = function renderHand() {
+  const G = AR.G, c = G.combat;
+  if (!c) { $('handbar').innerHTML = ''; return; }
+  const n = c.hand.length;
+  const spacing = n > 1 ? Math.min(104, 440 / (n - 1)) : 0;
+  const startX = 252 - ((n - 1) * spacing) / 2;
+  const cards = c.hand.map((inst, i) => {
+    const rot = (i - (n - 1) / 2) * 3.5;
+    const lift = Math.abs(i - (n - 1) / 2) * 5;
+    const sel = c.selected === i ? ' sel' : '';
+    return AR.cardHtml(inst, `data-hand="${i}" class-x="${sel}"`,
+      `left:${startX + i * spacing}px;bottom:${8 + lift}px;transform:rotate(${rot}deg);z-index:${10 + i}`)
+      .replace('class="card ', `class="card${sel} `);
+  }).join('');
+  $('handbar').innerHTML = `
+    <div id="energy"><div class="num">${c.energy}/${c.maxEnergy}</div><div class="lbl">ENERGY</div></div>
+    <div class="pile" id="drawpile"><div class="pc">${c.draw.length}</div><div class="pl">🂠 DRAW</div></div>
+    <div id="hand">${cards}</div>
+    <div class="pile" id="discardpile"><div class="pc">${c.discard.length}</div><div class="pl">🗑️ DISCARD</div></div>
+    <button id="endturn" ${G.busy ? 'disabled' : ''}>END<br>TURN ⏭️</button>`;
+  document.querySelectorAll('[data-hand]').forEach((el) => {
+    el.onclick = () => {
+      const i = +el.dataset.hand, inst = c.hand[i];
+      if (AR.needsTarget(inst) && c.enemies.filter((e) => e.hp > 0).length > 1) {
+        c.selected = c.selected === i ? -1 : i; AR.render();
+      } else {
+        const only = c.enemies.findIndex((e) => e.hp > 0);
+        AR.playCard(i, AR.needsTarget(inst) ? only : null);
+      }
+    };
+  });
+  $('endturn').onclick = () => AR.endTurn();
+};
+
+AR.renderOverlay = function renderOverlay() {
+  const G = AR.G, ov = $('overlay');
+  let html = '';
+  if (G.deckView) {
+    html = `<div class="panel"><h2>🂠 YOUR DECK (${G.deck.length} cards)</h2>
+      <div class="deckgrid">${G.deck.map((inst) => AR.cardHtml(inst)).join('')}</div>
+      <button class="bigbtn" id="ov-close">Close (Esc)</button></div>`;
+  } else if (G.screen === 'title') {
+    html = `<div class="panel"><div style="font-size:84px">🔥🏯🔥</div>
+      <h1>ASHEN RELIQUARY</h1>
+      <p>A roguelike deckbuilder. Climb 9 floors of a burning reliquary: draft cards after every fight,
+      stack <b>🔥 Ember</b>, crack armor with <b>💔 Vulnerable</b>, and read each enemy's intent before it hits.
+      Elites guard relics. The Ashen Saint waits on floor 9.</p>
+      <button class="bigbtn" id="ov-start">▶ Begin the Climb</button>
+      <div class="keys">Mouse: click cards &amp; targets · Keys 1-9 play cards · E end turn · D deck · Esc close</div></div>`;
+  } else if (G.screen === 'reward') {
+    const r = G.reward;
+    html = `<div class="panel"><h2>🏆 VICTORY! +${r.gold} gold</h2>
+      ${r.relic ? `<p>Elite slain! Relic gained: <b>${AR.RELICS[r.relic].art} ${AR.RELICS[r.relic].name}</b> — ${AR.RELICS[r.relic].text}</p>` : ''}
+      <p>Draft 1 card into your deck (${G.deck.length} cards):</p>
+      <div class="draftrow">${r.cards.map((id, i) => AR.cardHtml({ id, up: false }, `data-draft="${i}"`)).join('')}</div>
+      <button class="choicebtn" id="ov-skip" style="min-width:0">Skip — keep the deck lean</button></div>`;
+  } else if (G.screen === 'rest') {
+    const heal = Math.round(G.maxHp * 0.3);
+    html = `<div class="panel"><h2>🔥 REST SITE</h2><p>A brazier of calm ash. HP ${G.hp}/${G.maxHp}.</p>
+      <button class="choicebtn" id="ov-heal">😴 Rest — heal ${heal} HP</button>
+      <button class="choicebtn" id="ov-upgrade">🔨 Forge — upgrade a card (choose next)</button></div>`;
+  } else if (G.screen === 'upgrade') {
+    html = `<div class="panel"><h2>🔨 CHOOSE A CARD TO UPGRADE</h2>
+      <div class="deckgrid">${G.deck.map((inst, i) => inst.up ? '' : AR.cardHtml(inst, `data-upgrade="${i}"`)).join('')}</div></div>`;
+  } else if (G.screen === 'shop') {
+    const s = G.shop;
+    html = `<div class="panel"><h2>🛒 RELIC MERCHANT</h2><p>🪙 ${G.gold} gold. "Fine cards, pilgrim. No refunds."</p>
+      <div class="shoprow">${s.cards.map((item, i) => `<div>${item.sold
+        ? '<div class="card" style="position:relative;opacity:.4;display:flex;align-items:center;justify-content:center;font-size:20px">SOLD</div>'
+        : AR.cardHtml({ id: item.id, up: false }, `data-buy="${i}"`)}
+        <div class="price">🪙 ${item.price}</div></div>`).join('')}</div>
+      <button class="choicebtn" id="ov-shopheal" ${s.healed ? 'disabled style="opacity:.4"' : ''}>🍷 Mending wine — heal 20 HP for 🪙 ${s.healPrice}</button>
+      <button class="bigbtn" id="ov-leave">Leave shop →</button></div>`;
+  } else if (G.screen === 'treasure') {
+    const r = G.reward;
+    html = `<div class="panel"><div style="font-size:80px">🎁</div><h2>TREASURE!</h2>
+      <p>+${r.gold} gold${r.relic ? `<br>Relic: <b>${AR.RELICS[r.relic].art} ${AR.RELICS[r.relic].name}</b> — ${AR.RELICS[r.relic].text}` : ''}</p>
+      <button class="bigbtn" id="ov-leave">Take it and climb →</button></div>`;
+  } else if (G.screen === 'event') {
+    const ev = G.event;
+    html = `<div class="panel"><h2>${ev.def.title}</h2><p>${ev.def.text}</p>
+      ${ev.result ? `<p><b>${ev.result}</b></p><button class="bigbtn" id="ov-leave">Climb on →</button>`
+        : ev.def.choices.map((ch, i) => `<button class="choicebtn" data-event="${i}">${ch.label}</button>`).join('')}</div>`;
+  } else if (G.screen === 'over') {
+    const won = G.over.won, s = G.stats;
+    html = `<div class="panel"><div style="font-size:84px">${won ? '👑' : '💀'}</div>
+      <h1>${won ? 'THE SAINT IS ASH' : 'THE PILGRIM FALLS'}</h1>
+      <p>${won ? 'The reliquary cools. Your deck becomes legend.' : `You fell on floor ${G.floor} of 9. The ash keeps your cards.`}</p>
+      <div class="statsline">🏯 Floor reached: ${G.floor}/9 · ⚔️ Fights: ${s.fights} (💀 elites: ${s.elites})<br>
+      🃏 Cards played: ${s.cardsPlayed} · 💥 Damage dealt: ${s.damageDealt} · 🪙 Gold earned: ${s.goldEarned}<br>
+      🂠 Final deck: ${G.deck.length} cards · 🧿 Relics: ${G.relics.length}</div>
+      <button class="bigbtn" id="ov-again">↻ New Run</button></div>`;
+  }
+  ov.innerHTML = html;
+  ov.className = html ? 'show' : '';
+  const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+  on('ov-close', () => { G.deckView = false; AR.render(); });
+  on('ov-start', () => { AR.sfx.unlock(); G.screen = 'map'; AR.render(); });
+  on('ov-skip', () => { G.screen = 'map'; AR.render(); });
+  on('ov-leave', () => { G.screen = 'map'; AR.render(); });
+  on('ov-again', () => { AR.newRun((Math.random() * 0xffffffff) >>> 0); AR.render(); });
+  on('ov-heal', () => { G.hp = Math.min(G.maxHp, G.hp + Math.round(G.maxHp * 0.3)); AR.sfx.heal(); G.screen = 'map'; AR.render(); });
+  on('ov-upgrade', () => { G.screen = 'upgrade'; AR.render(); });
+  on('ov-shopheal', () => {
+    if (G.gold >= G.shop.healPrice && !G.shop.healed) {
+      G.gold -= G.shop.healPrice; G.shop.healed = true;
+      G.hp = Math.min(G.maxHp, G.hp + 20); AR.sfx.heal(); AR.render();
+    }
+  });
+  document.querySelectorAll('[data-draft]').forEach((el) => el.onclick = () => {
+    G.deck.push({ id: G.reward.cards[+el.dataset.draft], up: false });
+    AR.sfx.card(); G.screen = 'map'; AR.render();
+  });
+  document.querySelectorAll('[data-upgrade]').forEach((el) => el.onclick = () => {
+    G.deck[+el.dataset.upgrade].up = true; AR.sfx.coin(); G.screen = 'map'; AR.render();
+  });
+  document.querySelectorAll('[data-buy]').forEach((el) => el.onclick = () => {
+    const item = G.shop.cards[+el.dataset.buy];
+    if (!item.sold && G.gold >= item.price) {
+      G.gold -= item.price; item.sold = true;
+      G.deck.push({ id: item.id, up: false }); AR.sfx.coin(); AR.render();
+    }
+  });
+  document.querySelectorAll('[data-event]').forEach((el) => el.onclick = () => {
+    G.event.result = G.event.def.choices[+el.dataset.event].run(G); AR.render();
+  });
+};
+
+AR.bindTooltips = function bindTooltips() {
+  const tip = $('tooltip');
+  document.querySelectorAll('[data-tip]').forEach((el) => {
+    el.onmouseenter = () => { tip.innerHTML = el.dataset.tip; tip.style.display = 'block'; };
+    el.onmousemove = (ev) => {
+      const r = $('stage').getBoundingClientRect(), scale = r.width / 1280;
+      tip.style.left = Math.min(980, (ev.clientX - r.left) / scale + 14) + 'px';
+      tip.style.top = ((ev.clientY - r.top) / scale + 16) + 'px';
+    };
+    el.onmouseleave = () => { tip.style.display = 'none'; };
+  });
+};
+
+AR.render = function render() {
+  AR.renderTopbar();
+  AR.renderMapRail();
+  AR.renderBoard();
+  AR.renderHand();
+  AR.renderOverlay();
+};
